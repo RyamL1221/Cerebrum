@@ -3,7 +3,7 @@ import json
 import logging
 
 from cerebrum.llm.apis import llm_chat_with_json_output
-from cerebrum.memory.apis import create_memory, update_memory, search_memories
+from cerebrum.memory.apis import create_memory, update_memory, search_memories_raw
 from cerebrum.config.config_manager import config
 
 from cerebrum.example.agents.shared_memory_utils import (
@@ -183,8 +183,13 @@ class TaskAgent:
         memory_ids = []
         content = json.dumps(context_data)
 
-        # Search for existing task context memories
-        search_response = search_memories(
+        # Search for existing task context memories. Use the
+        # gate-bypassing raw retrieval so the update-vs-create existence
+        # check is NOT filtered by the adaptive similarity/redundancy
+        # gates — otherwise a strict/converged gate hides the existing
+        # task_context record, forcing a spurious create that the
+        # novelty add-gate then rejects (memory never evolves in place).
+        search_response = search_memories_raw(
             agent_name=self.agent_name,
             query=f"task context {user_id}",
             base_url=aios_kernel_url,

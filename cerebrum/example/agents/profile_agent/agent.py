@@ -3,7 +3,7 @@ import json
 import logging
 
 from cerebrum.llm.apis import llm_chat_with_json_output
-from cerebrum.memory.apis import create_memory, update_memory, search_memories
+from cerebrum.memory.apis import create_memory, update_memory, search_memories_raw
 from cerebrum.config.config_manager import config
 
 from cerebrum.example.agents.shared_memory_utils import (
@@ -171,8 +171,13 @@ class ProfileAgent:
         memory_ids = []
         content = json.dumps(profile_data)
 
-        # Search for existing profile memories
-        search_response = search_memories(
+        # Search for existing profile memories. Use the gate-bypassing
+        # raw retrieval so the update-vs-create existence check is NOT
+        # filtered by the adaptive similarity/redundancy gates (see
+        # task_agent for the full rationale — a strict/converged gate
+        # would hide the existing profile record and force a spurious
+        # create that the novelty add-gate then rejects).
+        search_response = search_memories_raw(
             agent_name=self.agent_name,
             query=f"profile {user_id}",
             base_url=aios_kernel_url,

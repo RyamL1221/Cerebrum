@@ -370,3 +370,95 @@ def search_memories(agent_name: str,
         params=params,
     )
     return send_request(agent_name, query_obj, base_url)
+
+
+def search_memories_raw(agent_name: str,
+                        query: str,
+                        k: int = 5,
+                        base_url: str = aios_kernel_url,
+                        *,
+                        user_id: Optional[str] = None,
+                        sharing_policy: Optional[str] = None) -> MemoryResponse:
+    """Gate-bypassing variant of :func:`search_memories`.
+
+    Identical to :func:`search_memories` in signature, scoping rules,
+    validation, and return shape, EXCEPT it issues
+    ``operation_type="retrieve_memory_raw"`` instead of
+    ``"retrieve_memory"``. The kernel's ``retrieve_memory_raw`` branch
+    returns the provider's results WITHOUT running the adaptive
+    similarity/redundancy retrieve gates (it only waits on the write
+    barrier), so the result set is not filtered by the current bandit
+    thresholds.
+
+    Use this for a store-state existence check — e.g. "does a memory of
+    this ``memory_type`` already exist for this user?" — where routing
+    through the gated ``retrieve_memory`` would let a strict/converged
+    gate hide the existing record and force a spurious create. It is NOT
+    a replacement for relevance-ranked retrieval on the
+    prompt-construction path, which should stay gated.
+
+    Args:
+        agent_name: Name of the agent to handle the request.
+        query: Search query text.
+        k: Maximum number of results to return.
+        base_url: Base URL for the API server.
+        user_id: Optional user ID for cross-agent memory retrieval
+            (same semantics as :func:`search_memories`).
+        sharing_policy: Optional ``"shared"`` / ``"private"`` filter
+            (same semantics as :func:`search_memories`).
+
+    Returns:
+        MemoryResponse containing search results (same shape as
+        :func:`search_memories`).
+    """
+    if sharing_policy is not None and sharing_policy not in ("shared", "private"):
+        raise ValueError(
+            f"sharing_policy must be 'shared', 'private', or None; got {sharing_policy!r}"
+        )
+    if user_id is not None and not user_id.strip():
+        raise ValueError("user_id must be a non-empty string or None")
+
+    resolved_user_id = str(user_id).strip() if user_id is not None else None
+
+    params: Dict[str, Any] = {"content": query, "k": k}
+    if resolved_user_id is not None:
+        params["user_id"] = resolved_user_id
+    if sharing_policy is not None:
+        params["sharing_policy"] = sharing_policy
+
+    query_obj = MemoryQuery(
+        operation_type="retrieve_memory_raw",
+        params=params,
+    )
+    raw = send_request(agent_name, query_obj, base_url)
+
+    # Shape normalization. The kernel's ``retrieve_memory`` op returns a
+    # MemoryResponse whose ``response.search_results`` is a list of
+    # result dicts; the ``retrieve_memory_raw`` op instead returns a
+    # raw list of serialized MemoryNote objects under ``response``
+    # (attributes ``content`` / ``id`` / ``metadata`` / ...). To keep
+    # callers' downstream handling byte-identical to ``search_memories``
+    # (they read ``resp["response"]["search_results"]`` and each
+    # result's ``metadata`` / ``memory_id``), re-wrap the raw note list
+    # into the same ``search_results`` envelope here. This adaptation
+    # lives entirely in the SDK; no kernel change is required.
+    if isinstance(raw, dict) and isinstance(raw.get("response"), list):
+        notes = raw["response"]
+        search_results = []
+        for note in notes:
+            if not isinstance(note, dict):
+                continue
+            search_results.append({
+                "memory_id": note.get("id") or note.get("memory_id"),
+                "content": note.get("content", ""),
+                "metadata": note.get("metadata", {}) or {},
+            })
+        normalized = dict(raw)
+        normalized["response"] = {
+            "response_class": "memory",
+            "search_results": search_results,
+            "success": True,
+        }
+        return normalized
+
+    return raw
