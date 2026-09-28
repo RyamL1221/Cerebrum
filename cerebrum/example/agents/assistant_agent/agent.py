@@ -56,6 +56,7 @@ class AssistantAgent:
                 base_url=aios_kernel_url,
                 llms=self.llms,
                 user_id=getattr(self, "user_id", None),
+                trial_id=getattr(self, "trial_id", None),
             )
 
             result_text = response["response"]["response_message"] if response else ""
@@ -64,6 +65,17 @@ class AssistantAgent:
             # "response"). Read it defensively — non-LLM / older syscall
             # responses may omit the key, in which case it is None.
             token_usage = response.get("token_usage") if response else None
+            # Kernel injection diagnostics are a top-level sibling of
+            # "response" in the /query body (Option D, DESIGN_S19 §4),
+            # exactly like token_usage. Pass it through so the harness
+            # pipeline's _extract_injection_diagnostics can read the
+            # kernel-confirmed injection set instead of the audit
+            # fallback. None when the kernel omitted it (e.g. gate_trace
+            # off, or a non-injecting turn) — the harness then falls back
+            # to its audit path, unchanged.
+            injection_diagnostics = (
+                response.get("injection_diagnostics") if response else None
+            )
             self.messages.append({"role": "assistant", "content": result_text})
             self.rounds += 1
 
@@ -72,6 +84,7 @@ class AssistantAgent:
                 "result": result_text,
                 "rounds": self.rounds,
                 "token_usage": token_usage,
+                "injection_diagnostics": injection_diagnostics,
             }
 
         except Exception as e:
