@@ -52,7 +52,10 @@ from benchmarks.shared_memory.models import (
 )
 from benchmarks.shared_memory.judge import HybridJudge
 from benchmarks.shared_memory.pipeline import AgentPipeline, MethodPipeline
-from benchmarks.shared_memory.results import ResultsWriter
+from benchmarks.shared_memory.results import (
+    ResultsWriter,
+    effective_memory_counts,
+)
 from benchmarks.shared_memory.reward_logging import (
     log_report_reward,
     log_report_reward_failure,
@@ -464,9 +467,13 @@ class EvaluationOrchestrator:
                     error_message=str(e),
                 )
 
-        # Step 2: Run agent pipeline
+        # Step 2: Run agent pipeline. Thread the run-global trial_index
+        # (the SAME value later sent to report_reward as trial_id) so the
+        # kernel's retrieve gate can key its decisions to this trial.
         try:
-            pipeline_result = pipeline.run_trial(trial_data)
+            pipeline_result = pipeline.run_trial(
+                trial_data, trial_id=str(trial_index)
+            )
         except Exception as e:
             logger.error("Trial %d: agent pipeline failed: %s", trial_index, e)
             return TrialResult(
@@ -616,15 +623,14 @@ class EvaluationOrchestrator:
                 memory_ids_involved=memory_ids_involved,
             )
 
-        # Memory counts heuristic (legacy path only)
-        if condition == "phase2":
-            memory_counts = MemoryCounts(total=2, shared=2, private=0)
-        elif condition == "phase1":
-            memory_counts = MemoryCounts(total=2, shared=0, private=2)
-        else:
-            memory_counts = MemoryCounts()
-
-        return TrialResult(
+        # DESIGN_S19 §2.1 (Bug A): memory_counts is the single reconciled
+        # count derived from this trial's own retrieval_log (or kernel
+        # diagnostics when present), NOT the old hardcoded condition
+        # constant that zeroed every method-mode run. Build the result,
+        # then set memory_counts from effective_memory_counts(trial) so
+        # the function's TrialResult signature (DESIGN_S19 §2.1) is honored
+        # and the per-trial field matches the summary/CSV by construction.
+        trial_result = TrialResult(
             trial_index=trial_index,
             condition=condition,
             method=effective_method,
@@ -635,7 +641,7 @@ class EvaluationOrchestrator:
             integration_score=scores.integration_score,
             rubric_version=scores.rubric_version,
             criteria_breakdown=scores.criteria_breakdown,
-            memory_counts=memory_counts,
+            memory_counts=MemoryCounts(),
             retrieved_context_count=pipeline_result.retrieved_context_count,
             latency_seconds=pipeline_result.latency_seconds,
             follow_up_query=trial_data.follow_up_query,
@@ -648,6 +654,8 @@ class EvaluationOrchestrator:
             token_usage=pipeline_result.token_usage,
             judge_token_usage=scores.token_usage,
         )
+        trial_result.memory_counts = effective_memory_counts(trial_result)
+        return trial_result
 
     def run(self) -> ExperimentResults:
         """Run the full experiment across all requested conditions/methods.

@@ -13,9 +13,62 @@ from typing import List, Optional
 from benchmarks.shared_memory.models import (
     ConditionSummary,
     ExperimentResults,
+    MemoryCounts,
     SummaryStatistics,
     TrialResult,
 )
+
+
+def effective_memory_counts(trial: TrialResult) -> MemoryCounts:
+    """Injection counts for a trial, from the best available source.
+
+    Single source of truth for every injection metric (DESIGN_S19 §2.1).
+    Both the per-trial ``memory_counts`` (run_evaluation.py) and the
+    summary statistics (this module) call this, so the per-trial JSON,
+    the summary block, and the CSV ``shared_memory_count`` column all
+    agree by construction.
+
+    Precedence:
+      1. ``trial.injection_diagnostics.injected_memories`` — when
+         ``injection_diagnostics`` is not None AND ``injected_count > 0``
+         (kernel-confirmed; future-proofs the Option-D passthrough).
+      2. else ``trial.retrieval_log.retrieved_memories`` — when
+         ``retrieval_log`` is not None (audit-inferred; the live path
+         today, since the kernel does not yet surface diagnostics).
+      3. else ``MemoryCounts()`` (all zeros — genuinely no data).
+
+    Split rule (identical for either source; both entry types carry
+    ``owner_agent``):
+      shared  = entries with ``owner_agent != "assistant_agent"``
+      private = entries with ``owner_agent == "assistant_agent"``
+      total   = shared + private
+
+    Never raises: a failed trial, or both source fields None, yields
+    ``MemoryCounts()``.
+    """
+    entries = None
+
+    diag = getattr(trial, "injection_diagnostics", None)
+    if diag is not None and getattr(diag, "injected_count", 0) > 0:
+        entries = getattr(diag, "injected_memories", None)
+
+    if entries is None:
+        rlog = getattr(trial, "retrieval_log", None)
+        if rlog is not None:
+            entries = getattr(rlog, "retrieved_memories", None)
+
+    if not entries:
+        return MemoryCounts()
+
+    shared = sum(
+        1 for e in entries
+        if getattr(e, "owner_agent", "") != "assistant_agent"
+    )
+    private = sum(
+        1 for e in entries
+        if getattr(e, "owner_agent", "") == "assistant_agent"
+    )
+    return MemoryCounts(total=shared + private, shared=shared, private=private)
 
 
 class ResultsWriter:
@@ -91,14 +144,18 @@ class ResultsWriter:
         task_usage_vals = [t.task_usage_score for t in non_failed if t.task_usage_score is not None]
         integration_vals = [t.integration_score for t in non_failed if t.integration_score is not None]
         latency_vals = [t.latency_seconds for t in non_failed if t.latency_seconds is not None]
-        memory_total_vals = [float(t.memory_counts.total) for t in non_failed]
-        memory_shared_vals = [float(t.memory_counts.shared) for t in non_failed]
-        memory_private_vals = [float(t.memory_counts.private) for t in non_failed]
-        injected_vals = [
-            float(t.injection_diagnostics.injected_count)
-            if t.injection_diagnostics is not None else 0.0
-            for t in non_failed
-        ]
+        # DESIGN_S19 §2.1/§3 (Bug A + Bug B): derive every injection
+        # metric from the single reconciled source, NOT from the stale
+        # hardcoded per-trial ``memory_counts`` constant (Bug A) or the
+        # always-null ``injection_diagnostics.injected_count`` (Bug B).
+        # ``injected_memories`` maps to ``.shared`` — the cross-agent
+        # injected count, matching the CSV's ``shared_memory_count``
+        # column already treated as correct (DESIGN_S19 §1.1).
+        _emc = [effective_memory_counts(t) for t in non_failed]
+        memory_total_vals = [float(mc.total) for mc in _emc]
+        memory_shared_vals = [float(mc.shared) for mc in _emc]
+        memory_private_vals = [float(mc.private) for mc in _emc]
+        injected_vals = [float(mc.shared) for mc in _emc]
 
         def _safe_stats(vals: List[float]) -> SummaryStatistics:
             if not vals:

@@ -414,3 +414,107 @@ if __name__ == "__main__":
     test_v2_run_with_failed_trial_does_not_trip_version_guard()
     test_genuine_scored_v1_v2_mix_still_raises()
     print("\nAll ResultsWriter tests passed.")
+
+
+# ---------------------------------------------------------------------------
+# effective_memory_counts() — DESIGN_S19 §2.1 (Subtask 21b)
+# Precedence: (1) injection_diagnostics when present and injected_count>0;
+# (2) else retrieval_log; (3) else MemoryCounts(). Split: shared = owner !=
+# assistant_agent, private = the rest, total = sum. Never raises on
+# failed/None.
+# ---------------------------------------------------------------------------
+from benchmarks.shared_memory.results import effective_memory_counts
+from benchmarks.shared_memory.models import (
+    RetrievalLog,
+    RetrievalLogEntry,
+    InjectionDiagnostics,
+    InjectedMemoryEntry,
+)
+
+
+def _emc_trial(retrieval_log=None, injection_diagnostics=None, failed=False):
+    return TrialResult(
+        trial_index=0,
+        condition="kernel_shared_adaptive",
+        method="kernel_shared_adaptive",
+        failed=failed,
+        retrieval_log=retrieval_log,
+        injection_diagnostics=injection_diagnostics,
+        memory_counts=MemoryCounts(),  # placeholder; overwritten by the fn
+    )
+
+
+def test_emc_kernel_diagnostics_present_takes_precedence():
+    """Branch 1: diagnostics present with injected_count>0 wins over
+    retrieval_log, and the shared/private split is by owner_agent."""
+    diag = InjectionDiagnostics(
+        injected_count=3,
+        injected_memories=[
+            InjectedMemoryEntry(owner_agent="profile_agent", memory_type="profile"),
+            InjectedMemoryEntry(owner_agent="task_agent", memory_type="task_context"),
+            InjectedMemoryEntry(owner_agent="assistant_agent", memory_type="conversation"),
+        ],
+    )
+    # A DIFFERENT retrieval_log to prove diagnostics is preferred.
+    rlog = RetrievalLog(
+        shared_memory_count=1,
+        retrieved_memories=[
+            RetrievalLogEntry(owner_agent="profile_agent", memory_type="profile"),
+        ],
+    )
+    mc = effective_memory_counts(_emc_trial(retrieval_log=rlog, injection_diagnostics=diag))
+    assert mc.total == 3
+    assert mc.shared == 2      # profile_agent + task_agent
+    assert mc.private == 1     # assistant_agent
+
+
+def test_emc_audit_fallback_when_diagnostics_absent():
+    """Branch 2: no diagnostics -> derive from retrieval_log entries."""
+    rlog = RetrievalLog(
+        shared_memory_count=2,
+        retrieved_memories=[
+            RetrievalLogEntry(owner_agent="profile_agent", memory_type="profile"),
+            RetrievalLogEntry(owner_agent="task_agent", memory_type="task_context"),
+        ],
+    )
+    mc = effective_memory_counts(_emc_trial(retrieval_log=rlog, injection_diagnostics=None))
+    assert mc.total == 2
+    assert mc.shared == 2
+    assert mc.private == 0
+
+
+def test_emc_diagnostics_zero_count_falls_back_to_retrieval_log():
+    """Branch 1 guard: injected_count==0 is NOT preferred; fall through to
+    the audit retrieval_log."""
+    diag = InjectionDiagnostics(injected_count=0, injected_memories=[])
+    rlog = RetrievalLog(
+        shared_memory_count=1,
+        retrieved_memories=[
+            RetrievalLogEntry(owner_agent="task_agent", memory_type="task_context"),
+        ],
+    )
+    mc = effective_memory_counts(_emc_trial(retrieval_log=rlog, injection_diagnostics=diag))
+    assert mc.total == 1
+    assert mc.shared == 1
+    assert mc.private == 0
+
+
+def test_emc_both_sources_absent_returns_zero():
+    """Branch 3: neither source present -> MemoryCounts(), no raise."""
+    mc = effective_memory_counts(_emc_trial(retrieval_log=None, injection_diagnostics=None))
+    assert mc.total == 0 and mc.shared == 0 and mc.private == 0
+
+
+def test_emc_failed_trial_does_not_raise():
+    """A failed trial (with no usable sources) yields zeros, never raises."""
+    mc = effective_memory_counts(
+        _emc_trial(retrieval_log=None, injection_diagnostics=None, failed=True)
+    )
+    assert mc.total == 0 and mc.shared == 0 and mc.private == 0
+
+
+def test_emc_empty_retrieval_log_returns_zero():
+    """A present-but-empty retrieval_log yields zeros (not an error)."""
+    rlog = RetrievalLog(shared_memory_count=0, retrieved_memories=[])
+    mc = effective_memory_counts(_emc_trial(retrieval_log=rlog))
+    assert mc.total == 0 and mc.shared == 0 and mc.private == 0
