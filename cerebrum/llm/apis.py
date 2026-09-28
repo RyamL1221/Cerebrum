@@ -160,6 +160,11 @@ class LLMQuery(Query):
     message_return_type: Literal["text", "json"] = Field(default="text")
     response_format: Optional[Dict[str, Any]] = Field(default=None)
     user_id: Optional[str] = Field(default=None)
+    # Optional per-request trial identifier. The benchmark harness
+    # threads its existing per-trial id here so the kernel's retrieve
+    # gate can key reward decisions to the trial (mirrors user_id).
+    # Live (non-benchmark) chat leaves this None — no reward loop.
+    trial_id: Optional[str] = Field(default=None)
 
     class Config:
         arbitrary_types_allowed = True
@@ -225,6 +230,7 @@ def llm_chat(
         base_url: str = aios_kernel_url,
         llms: List[Dict[str, Any]] = None,
         user_id: Optional[str] = None,
+        trial_id: Optional[str] = None,
     ) -> LLMResponse:
     """
     Perform a chat interaction with the LLM.
@@ -295,6 +301,7 @@ def llm_chat(
         tools=None,
         action_type="chat",
         user_id=user_id,
+        trial_id=trial_id,
     )
     return send_request(agent_name, query, base_url)
 
