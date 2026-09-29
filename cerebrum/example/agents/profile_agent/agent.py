@@ -209,12 +209,24 @@ class ProfileAgent:
                     )
                     memory_ids.append(memory_id)
         else:
-            # Create new profile memory
+            # Create new profile memory. Carry the run's trial_id and
+            # model-under-test as metadata identifiers (set on the agent
+            # by the harness) so the kernel can attribute the write to
+            # the trial and resolve per-model gate thresholds. Identifier
+            # passthrough only — no memory logic here.
+            _extra = {}
+            _tid = getattr(self, "trial_id", None)
+            _model = getattr(self, "llm_core", None)
+            if _tid is not None:
+                _extra["trial_id"] = _tid
+            if _model:
+                _extra["llm_core"] = _model
             metadata = build_memory_metadata(
                 owner_agent=self.agent_name,
                 user_id=user_id,
                 memory_type=MEMORY_TYPE_PROFILE,
                 sharing_policy=POLICY_SHARED if getattr(self, 'share_memory', False) else POLICY_PRIVATE,
+                **_extra,
             )
             create_response = create_memory(
                 agent_name=self.agent_name,

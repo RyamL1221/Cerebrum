@@ -77,6 +77,17 @@ class AgentPipeline:
     def __init__(self, share_memory: bool, assistant_llms: list | None = None):
         self.share_memory = share_memory
         self.assistant_llms = assistant_llms
+        # Bare model-name string of the run's model-under-test (e.g.
+        # "qwen2.5:7b"), used as an identifier on write + audit/retrieval
+        # calls so the kernel resolves per-model gate thresholds
+        # (Subtask 4). Derived from the assistant llms list.
+        self._run_model = None
+        if assistant_llms:
+            _first = (
+                assistant_llms[0]
+                if isinstance(assistant_llms, list) else None
+            )
+            self._run_model = (_first or {}).get("name") if _first else None
 
     def run_trial(
         self, trial_data: SyntheticTrialData, trial_id: str | None = None
@@ -109,11 +120,23 @@ class AgentPipeline:
             return _real_create_memory(agent_name, content, metadata=metadata, base_url=base_url)
 
         with patch("cerebrum.memory.apis.create_memory", side_effect=capturing_create_memory):
+            # The run's model-under-test (bare model-name string, e.g.
+            # "qwen2.5:7b"), passed to every write agent so the kernel
+            # can resolve per-model thresholds for profile/task writes
+            # (which never trigger the kernel's sync_llm_from_query).
+            # Identifier only.
+            run_model = self._run_model
+
             # Step 1: Run ProfileAgent with synthetic profile data
             profile_agent = ProfileAgent("profile_agent")
             profile_agent.share_memory = self.share_memory
             profile_agent.user_id = trial_data.user_id
             profile_agent.llms = self.assistant_llms
+            # Carry trial_id + run model onto the agent so its
+            # create_memory writes tag them (same pattern as
+            # assistant_agent.trial_id below). Identifiers only.
+            profile_agent.trial_id = trial_id
+            profile_agent.llm_core = run_model
             profile_result = profile_agent.run(
                 json.dumps(trial_data.profile.model_dump())
             )
@@ -125,6 +148,7 @@ class AgentPipeline:
                     query=f"profile {trial_data.user_id}",
                     user_id=trial_data.user_id,
                     sharing_policy="shared",
+                    llm_core=self._run_model,
                 )
                 diag_results = []
                 if diag_response and isinstance(diag_response, dict):
@@ -148,6 +172,8 @@ class AgentPipeline:
             task_agent.share_memory = self.share_memory
             task_agent.user_id = trial_data.user_id
             task_agent.llms = self.assistant_llms
+            task_agent.trial_id = trial_id
+            task_agent.llm_core = run_model
             task_result = task_agent.run(
                 json.dumps(trial_data.task_context.model_dump())
             )
@@ -305,15 +331,24 @@ class AgentPipeline:
         all_results = []
         for writer_agent in self.WRITER_AGENTS:
             try:
+                _audit_params = {
+                    "content": query_text,
+                    "k": self.AUDIT_TOP_K,
+                    "user_id": user_id,
+                    "sharing_policy": "shared",
+                    "agent_name": writer_agent,
+                }
+                # Carry the run's model so the kernel's retrieve gate
+                # resolves per-model thresholds for the audit query
+                # instead of defaulting to "unknown" (Subtask 4). The
+                # audit query runs before any chat LLM call, so the
+                # kernel cannot infer the model otherwise.
+                _audit_model = getattr(self, "_run_model", None)
+                if _audit_model:
+                    _audit_params["llm_core"] = _audit_model
                 query_obj = MemoryQuery(
                     operation_type="retrieve_memory",
-                    params={
-                        "content": query_text,
-                        "k": self.AUDIT_TOP_K,
-                        "user_id": user_id,
-                        "sharing_policy": "shared",
-                        "agent_name": writer_agent,
-                    },
+                    params=_audit_params,
                 )
                 result = send_request(writer_agent, query_obj, config.get_kernel_url())
                 # Per-writer instrumentation: raw result count before filtering

@@ -221,12 +221,22 @@ class TaskAgent:
                     )
                     memory_ids.append(memory_id)
         else:
-            # Create new task context memory
+            # Create new task context memory. Carry trial_id + run model
+            # as metadata identifiers (set on the agent by the harness)
+            # for trial attribution + per-model gate thresholds.
+            _extra = {}
+            _tid = getattr(self, "trial_id", None)
+            _model = getattr(self, "llm_core", None)
+            if _tid is not None:
+                _extra["trial_id"] = _tid
+            if _model:
+                _extra["llm_core"] = _model
             metadata = build_memory_metadata(
                 owner_agent=self.agent_name,
                 user_id=user_id,
                 memory_type=MEMORY_TYPE_TASK_CONTEXT,
                 sharing_policy=POLICY_SHARED if getattr(self, 'share_memory', False) else POLICY_PRIVATE,
+                **_extra,
             )
             create_response = create_memory(
                 agent_name=self.agent_name,

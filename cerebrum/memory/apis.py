@@ -283,8 +283,16 @@ def search_memories(agent_name: str,
                    base_url: str = aios_kernel_url,
                    *,
                    user_id: Optional[str] = None,
-                   sharing_policy: Optional[str] = None) -> MemoryResponse:
+                   sharing_policy: Optional[str] = None,
+                   llm_core: Optional[str] = None) -> MemoryResponse:
     """Search for memories using a hybrid retrieval approach.
+
+    ``llm_core`` (optional): the run's model-under-test as a bare model
+    name. When provided it is carried in ``params["llm_core"]`` so the
+    kernel's retrieve gate resolves per-model thresholds instead of
+    defaulting to ``"unknown"`` for retrievals that run before any chat
+    LLM call (e.g. the harness diagnostic/audit queries). Identifier
+    passthrough only; ``None`` (default) preserves prior behavior.
     
     Args:
         agent_name: Name of the agent to handle the request
@@ -364,6 +372,8 @@ def search_memories(agent_name: str,
         params["user_id"] = resolved_user_id
     if sharing_policy is not None:
         params["sharing_policy"] = sharing_policy
+    if llm_core:
+        params["llm_core"] = llm_core
 
     query_obj = MemoryQuery(
         operation_type="retrieve_memory",
