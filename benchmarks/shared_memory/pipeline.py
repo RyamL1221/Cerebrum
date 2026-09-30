@@ -536,7 +536,8 @@ class MethodPipeline:
         self.assistant_llms = assistant_llms
 
     def run_trial(
-        self, trial_data: SyntheticTrialData, trial_id: str | None = None
+        self, trial_data: SyntheticTrialData, trial_id: str | None = None,
+        run_id: str | None = None,
     ) -> PipelineResult:
         """Route to the correct execution path based on self.method.
 
@@ -556,7 +557,8 @@ class MethodPipeline:
         method_user_id = f"{trial_data.user_id}__{self.method}"
         if self.method == "kernel_shared":
             return self._run_kernel_shared(
-                trial_data, method_user_id, trial_id=trial_id
+                trial_data, method_user_id, trial_id=trial_id,
+                run_id=run_id,
             )
         elif self.method in ("kernel_shared_tuned", "kernel_shared_adaptive"):
             # The tuned/adaptive tiers share kernel_shared's exact client-side
@@ -567,7 +569,8 @@ class MethodPipeline:
             # string still drives per-tier user_id namespacing (method_user_id)
             # and the recorded result.method.
             return self._run_kernel_shared(
-                trial_data, method_user_id, trial_id=trial_id
+                trial_data, method_user_id, trial_id=trial_id,
+                run_id=run_id,
             )
         elif self.method == "naive_concat":
             return self._run_naive_concat(trial_data, method_user_id)
@@ -584,7 +587,7 @@ class MethodPipeline:
 
     def _run_kernel_shared(
         self, trial_data: SyntheticTrialData, method_user_id: str,
-        trial_id: str | None = None,
+        trial_id: str | None = None, run_id: str | None = None,
     ) -> PipelineResult:
         """Delegate to the existing AgentPipeline unchanged.
 
@@ -609,7 +612,9 @@ class MethodPipeline:
         """
         scoped_trial = trial_data.model_copy(update={"user_id": method_user_id})
         pipeline = AgentPipeline(share_memory=True, assistant_llms=self.assistant_llms)
-        result = pipeline.run_trial(scoped_trial, trial_id=trial_id)
+        result = pipeline.run_trial(
+            scoped_trial, trial_id=trial_id, run_id=run_id
+        )
         result.method = self.method
         return result
 

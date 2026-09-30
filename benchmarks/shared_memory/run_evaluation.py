@@ -598,11 +598,23 @@ class EvaluationOrchestrator:
             # kernel's episode ``reward`` + ``store_count`` events get the
             # full envelope. Identifier/annotation passthrough only — the
             # reward math is unchanged.
+            # The kernel writes/reads memories under the METHOD-SCOPED
+            # user_id (``{base}__{method}``, see MethodPipeline), so the
+            # episode store_count/reward events must carry that same
+            # scoped id — NOT the bare base user_id — or store_count
+            # would count an empty base-id collection (Subtask 8).
+            _base_uid = getattr(trial_data, "user_id", None)
+            _scoped_uid = (
+                f"{_base_uid}__{effective_method}"
+                if _base_uid and effective_method
+                and effective_method.startswith("kernel_shared")
+                else _base_uid
+            )
             reward_metadata = {
                 **trial_metadata,
                 "trial_id": trial_index,
                 "run_id": self.run_id,
-                "user_id": getattr(trial_data, "user_id", None),
+                "user_id": _scoped_uid,
                 "llm_core": (
                     (self.assistant_llms[0] or {}).get("name")
                     if self.assistant_llms else None
