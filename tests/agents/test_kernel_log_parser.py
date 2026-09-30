@@ -292,3 +292,64 @@ class TestIntegrationWithRunEvaluation(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestResolvedUserIdFormat(unittest.TestCase):
+    """Subtask 8: the parser must accept the current ``resolved_user_id=``
+    injection-line format (renamed 2026-06-27, AIOS commit afc9727) as
+    well as the legacy ``user_id=`` form, and extract entries from real
+    saved AIOS kernel logs (kernel.log.s6_*)."""
+
+    def test_detailed_resolved_user_id(self):
+        line = (
+            "Injected 5 memories (3 own + 2 shared) for "
+            "agent=assistant_agent, resolved_user_id=elena_mitchell"
+        )
+        entry = _parse_line(line)
+        self.assertIsNotNone(entry)
+        self.assertEqual(entry.total_count, 5)
+        self.assertEqual(entry.own_count, 3)
+        self.assertEqual(entry.shared_count, 2)
+        self.assertEqual(entry.user_id, "elena_mitchell")
+
+    def test_simple_resolved_user_id(self):
+        line = "Injected 3 memories for resolved_user_id=jordan_mitchell"
+        entry = _parse_line(line)
+        self.assertIsNotNone(entry)
+        self.assertEqual(entry.total_count, 3)
+        self.assertEqual(entry.user_id, "jordan_mitchell")
+
+    def test_legacy_user_id_still_parses(self):
+        line = (
+            "Injected 4 memories (2 own + 2 shared) for "
+            "agent=assistant_agent, user_id=alice_wonder"
+        )
+        entry = _parse_line(line)
+        self.assertIsNotNone(entry)
+        self.assertEqual(entry.total_count, 4)
+        self.assertEqual(entry.user_id, "alice_wonder")
+
+    def test_extracts_from_real_saved_s6_logs(self):
+        """The fixed parser extracts entries from the real saved
+        kernel.log.s6_* logs (which use resolved_user_id=). The logs
+        live in the sibling AIOS repo; skip if not present."""
+        import glob
+
+        aios_repo = os.path.abspath(
+            os.path.join(_project_root, "..", "AIOS")
+        )
+        logs = sorted(glob.glob(os.path.join(aios_repo, "kernel.log.s6_*")))
+        if not logs:
+            self.skipTest("no sibling AIOS kernel.log.s6_* logs present")
+
+        total_users = 0
+        for path in logs:
+            counts = parse_injection_lines(path)
+            total_users += len(counts)
+            for uid, cnt in counts.items():
+                self.assertTrue(uid and uid.strip())
+                self.assertGreater(cnt, 0)
+        self.assertGreater(
+            total_users, 0,
+            "fixed parser extracted 0 user_ids from all saved s6 logs",
+        )

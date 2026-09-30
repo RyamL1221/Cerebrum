@@ -37,20 +37,24 @@ from typing import List, Optional
 logger = logging.getLogger(__name__)
 
 # Pattern for detailed format:
-# "Injected 5 memories (3 own + 2 shared) for agent=assistant_agent, user_id=elena_mitchell"
-# Also matches legacy: "Injected 5 memories (3 own + 2 shared) for user_id=elena_mitchell from agents: [...]"
+# "Injected 5 memories (3 own + 2 shared) for agent=assistant_agent, resolved_user_id=elena_mitchell"
+# Accepts BOTH the current ``resolved_user_id=`` (renamed 2026-06-27,
+# AIOS commit afc9727) and the legacy ``user_id=`` form. Also matches
+# legacy: "... for user_id=elena_mitchell from agents: [...]"
 _DETAILED_PATTERN = re.compile(
     r"Injected\s+(\d+)\s+(?:memories|memory)\s+"
     r"\((\d+)\s+own\s*\+\s*(\d+)\s+shared\)\s+"
-    r"for\s+(?:agent=\S+,\s*)?user_id=(\S+)"
+    r"for\s+(?:agent=\S+,\s*)?(?:resolved_user_id|user_id)=(\S+)"
     r"(?:\s+from\s+agents?:\s*\[([^\]]*)\])?"
 )
 
 # Pattern for simple format:
-# "Injected 3 memories for user_id=jordan_mitchell"
-# Also matches: "Injected 3 memories for agent=assistant_agent, user_id=jordan_mitchell"
+# "Injected 3 memories for resolved_user_id=jordan_mitchell"
+# Also matches: "... for agent=assistant_agent, user_id=jordan_mitchell"
+# Accepts both the current ``resolved_user_id=`` and legacy ``user_id=``.
 _SIMPLE_PATTERN = re.compile(
-    r"Injected\s+(\d+)\s+(?:memories|memory)\s+for\s+(?:agent=\S+,\s*)?user_id=(\S+)"
+    r"Injected\s+(\d+)\s+(?:memories|memory)\s+for\s+"
+    r"(?:agent=\S+,\s*)?(?:resolved_user_id|user_id)=(\S+)"
 )
 
 
