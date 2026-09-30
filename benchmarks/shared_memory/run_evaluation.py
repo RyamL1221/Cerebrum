@@ -603,13 +603,12 @@ class EvaluationOrchestrator:
             # episode store_count/reward events must carry that same
             # scoped id — NOT the bare base user_id — or store_count
             # would count an empty base-id collection (Subtask 8).
-            _base_uid = getattr(trial_data, "user_id", None)
-            _scoped_uid = (
-                f"{_base_uid}__{effective_method}"
-                if _base_uid and effective_method
-                and effective_method.startswith("kernel_shared")
-                else _base_uid
-            )
+            # Use the id the pipeline actually scoped to (reported on the
+            # result) rather than reconstructing it here (Subtask 8
+            # follow-up); fall back to the base user_id if unset.
+            _scoped_uid = getattr(
+                pipeline_result, "scoped_user_id", None
+            ) or getattr(trial_data, "user_id", None)
             reward_metadata = {
                 **trial_metadata,
                 "trial_id": trial_index,

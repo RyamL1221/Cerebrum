@@ -48,6 +48,13 @@ class PipelineResult:
     written_memories: List[WrittenMemoryRecord] = field(default_factory=list)
     method: str = ""
     retrieved_context_count: Optional[int] = None
+    # The user_id the pipeline actually scoped the trial's kernel
+    # memories to (Subtask 8 follow-up). For the kernel_shared* tiers
+    # this is the METHOD-SCOPED id (``{base}__{method}``); for the
+    # other methods it is the base user_id. run_evaluation uses this
+    # verbatim in the reward metadata (for the kernel's store_count /
+    # reward episode events) instead of reconstructing it.
+    scoped_user_id: Optional[str] = None
     # Per-call token usage surfaced by AssistantAgent.run() (the kernel's
     # top-level /query sibling key). Shape: {"prompt_tokens", "completion_tokens",
     # "total_tokens"} with each value an int or None, or the whole dict None
@@ -616,6 +623,11 @@ class MethodPipeline:
             scoped_trial, trial_id=trial_id, run_id=run_id
         )
         result.method = self.method
+        # Report the user_id the kernel memories were actually scoped to
+        # (the method-scoped id), so run_evaluation records store_count /
+        # reward episode events under the correct collection without
+        # reconstructing it (Subtask 8 follow-up).
+        result.scoped_user_id = method_user_id
         return result
 
     def _run_naive_concat(
@@ -684,6 +696,7 @@ class MethodPipeline:
             written_memories=[],
             method="naive_concat",
             retrieved_context_count=0,
+            scoped_user_id=method_user_id,
             token_usage=assistant_result.get("token_usage"),
         )
 
@@ -791,6 +804,7 @@ class MethodPipeline:
             written_memories=[],
             method="vanilla_rag",
             retrieved_context_count=len(selected_chunks),
+            scoped_user_id=method_user_id,
             token_usage=assistant_result.get("token_usage"),
         )
 
@@ -819,4 +833,5 @@ class MethodPipeline:
         pipeline = AgentPipeline(share_memory=False, assistant_llms=self.assistant_llms)
         result = pipeline.run_trial(scoped_trial)
         result.method = "mem0_default"
+        result.scoped_user_id = method_user_id
         return result
