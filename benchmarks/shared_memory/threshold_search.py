@@ -311,7 +311,21 @@ def write_candidate_config(
     path = Path(config_path)
     text = path.read_text(encoding="utf-8")
 
-    # 1. Force the two gating toggles.
+    # 1. Force the gating selection.
+    #    Subtask 6/7 (AIOS): the kernel now selects the gate variant via
+    #    memory.gate_policy.mode, and an explicit mode that DISAGREES
+    #    with a legacy flag fails at startup. So we set the mode to
+    #    "static" AND keep the legacy flags consistent
+    #    (static_thresholds.enabled=true, adaptive_policy.enabled=false).
+    #    Setting all three keeps the config valid under both the old
+    #    (flag-derived) and new (explicit-mode) kernels. The gate_policy
+    #    edit is best-effort: an older config.yaml without the
+    #    gate_policy block still works because the kernel then DERIVES
+    #    static from the two legacy flags.
+    try:
+        text = _replace_block_toggle(text, "gate_policy", "mode", '"static"')
+    except ConfigEditError:
+        pass  # no gate_policy block → mode is derived from the flags
     text = _replace_block_toggle(text, "static_thresholds", "enabled", "true")
     text = _replace_block_toggle(text, "adaptive_policy", "enabled", "false")
 
