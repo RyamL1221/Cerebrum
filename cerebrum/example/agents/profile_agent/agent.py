@@ -182,6 +182,7 @@ class ProfileAgent:
             query=f"profile {user_id}",
             base_url=aios_kernel_url,
             user_id=user_id,
+            run_id=getattr(self, "run_id", None),
         )
 
         existing_results = []
@@ -217,10 +218,15 @@ class ProfileAgent:
             _extra = {}
             _tid = getattr(self, "trial_id", None)
             _model = getattr(self, "llm_core", None)
+            _rid = getattr(self, "run_id", None)
             if _tid is not None:
                 _extra["trial_id"] = _tid
             if _model:
                 _extra["llm_core"] = _model
+            # run_id (Subtask 8): tags the write so the kernel's episode
+            # log scopes it to the harness run. Identifier passthrough.
+            if _rid is not None:
+                _extra["run_id"] = _rid
             metadata = build_memory_metadata(
                 owner_agent=self.agent_name,
                 user_id=user_id,

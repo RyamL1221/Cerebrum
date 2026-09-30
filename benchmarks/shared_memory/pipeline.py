@@ -90,13 +90,19 @@ class AgentPipeline:
             self._run_model = (_first or {}).get("name") if _first else None
 
     def run_trial(
-        self, trial_data: SyntheticTrialData, trial_id: str | None = None
+        self, trial_data: SyntheticTrialData, trial_id: str | None = None,
+        run_id: str | None = None,
     ) -> PipelineResult:
         """Execute the full agent pipeline for one trial.
 
         Args:
             trial_data: The synthetic data for this trial, containing
                 profile, task_context, and follow_up_query.
+            trial_id: Per-trial identifier threaded onto each agent so
+                its kernel calls tag the trial (kernel retrieve gate).
+            run_id: Per-run identifier (harness --run-id) threaded onto
+                each agent so its kernel calls scope the kernel's episode
+                log to the run (Subtask 8). Identifier passthrough only.
 
         Returns:
             PipelineResult with all agent outputs, assistant latency,
@@ -136,6 +142,7 @@ class AgentPipeline:
             # create_memory writes tag them (same pattern as
             # assistant_agent.trial_id below). Identifiers only.
             profile_agent.trial_id = trial_id
+            profile_agent.run_id = run_id
             profile_agent.llm_core = run_model
             profile_result = profile_agent.run(
                 json.dumps(trial_data.profile.model_dump())
@@ -173,6 +180,7 @@ class AgentPipeline:
             task_agent.user_id = trial_data.user_id
             task_agent.llms = self.assistant_llms
             task_agent.trial_id = trial_id
+            task_agent.run_id = run_id
             task_agent.llm_core = run_model
             task_result = task_agent.run(
                 json.dumps(trial_data.task_context.model_dump())
@@ -183,6 +191,7 @@ class AgentPipeline:
             assistant_agent.share_memory = self.share_memory
             assistant_agent.user_id = trial_data.user_id
             assistant_agent.trial_id = trial_id
+            assistant_agent.run_id = run_id
             assistant_agent.llms = self.assistant_llms
 
             start_time = time.time()

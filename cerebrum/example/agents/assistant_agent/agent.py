@@ -57,6 +57,7 @@ class AssistantAgent:
                 llms=self.llms,
                 user_id=getattr(self, "user_id", None),
                 trial_id=getattr(self, "trial_id", None),
+                run_id=getattr(self, "run_id", None),
             )
 
             result_text = response["response"]["response_message"] if response else ""

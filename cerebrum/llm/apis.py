@@ -165,6 +165,11 @@ class LLMQuery(Query):
     # gate can key reward decisions to the trial (mirrors user_id).
     # Live (non-benchmark) chat leaves this None — no reward loop.
     trial_id: Optional[str] = Field(default=None)
+    # Optional per-request run identifier (Subtask 8). The harness
+    # threads its --run-id here so the kernel scopes its episode log to
+    # the run (logs/episodes/<run_id>.jsonl). Identifier passthrough
+    # only; None in live chat. Mirrors trial_id / user_id.
+    run_id: Optional[str] = Field(default=None)
 
     class Config:
         arbitrary_types_allowed = True
@@ -231,6 +236,7 @@ def llm_chat(
         llms: List[Dict[str, Any]] = None,
         user_id: Optional[str] = None,
         trial_id: Optional[str] = None,
+        run_id: Optional[str] = None,
     ) -> LLMResponse:
     """
     Perform a chat interaction with the LLM.
@@ -302,6 +308,7 @@ def llm_chat(
         action_type="chat",
         user_id=user_id,
         trial_id=trial_id,
+        run_id=run_id,
     )
     return send_request(agent_name, query, base_url)
 

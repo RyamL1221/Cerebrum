@@ -472,7 +472,8 @@ class EvaluationOrchestrator:
         # kernel's retrieve gate can key its decisions to this trial.
         try:
             pipeline_result = pipeline.run_trial(
-                trial_data, trial_id=str(trial_index)
+                trial_data, trial_id=str(trial_index),
+                run_id=self.run_id,
             )
         except Exception as e:
             logger.error("Trial %d: agent pipeline failed: %s", trial_index, e)
@@ -592,7 +593,26 @@ class EvaluationOrchestrator:
         try:
             # Include trial_id in metadata so the kernel's per-trial policy log
             # can join to this trial (per the endpoint contract).
-            reward_metadata = {**trial_metadata, "trial_id": trial_index}
+            # Subtask 8: also carry run_id / user_id / llm_core and the
+            # three judge scores as a nested ``judge_scores`` dict so the
+            # kernel's episode ``reward`` + ``store_count`` events get the
+            # full envelope. Identifier/annotation passthrough only — the
+            # reward math is unchanged.
+            reward_metadata = {
+                **trial_metadata,
+                "trial_id": trial_index,
+                "run_id": self.run_id,
+                "user_id": getattr(trial_data, "user_id", None),
+                "llm_core": (
+                    (self.assistant_llms[0] or {}).get("name")
+                    if self.assistant_llms else None
+                ),
+                "judge_scores": {
+                    "profile_usage_score": scores.profile_usage_score,
+                    "task_usage_score": scores.task_usage_score,
+                    "integration_score": scores.integration_score,
+                },
+            }
             reward_url = f"{config.get_kernel_url().rstrip('/')}/memory/report_reward"
             reward_response = requests.post(
                 reward_url,

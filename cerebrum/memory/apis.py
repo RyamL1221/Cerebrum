@@ -284,7 +284,8 @@ def search_memories(agent_name: str,
                    *,
                    user_id: Optional[str] = None,
                    sharing_policy: Optional[str] = None,
-                   llm_core: Optional[str] = None) -> MemoryResponse:
+                   llm_core: Optional[str] = None,
+                   run_id: Optional[str] = None) -> MemoryResponse:
     """Search for memories using a hybrid retrieval approach.
 
     ``llm_core`` (optional): the run's model-under-test as a bare model
@@ -374,6 +375,11 @@ def search_memories(agent_name: str,
         params["sharing_policy"] = sharing_policy
     if llm_core:
         params["llm_core"] = llm_core
+    # run_id (Subtask 8): carried in params so the kernel scopes the
+    # episode log for this retrieval to the harness run. Identifier
+    # passthrough only.
+    if run_id:
+        params["run_id"] = run_id
 
     query_obj = MemoryQuery(
         operation_type="retrieve_memory",
@@ -388,7 +394,8 @@ def search_memories_raw(agent_name: str,
                         base_url: str = aios_kernel_url,
                         *,
                         user_id: Optional[str] = None,
-                        sharing_policy: Optional[str] = None) -> MemoryResponse:
+                        sharing_policy: Optional[str] = None,
+                        run_id: Optional[str] = None) -> MemoryResponse:
     """Gate-bypassing variant of :func:`search_memories`.
 
     Identical to :func:`search_memories` in signature, scoping rules,
@@ -435,6 +442,9 @@ def search_memories_raw(agent_name: str,
         params["user_id"] = resolved_user_id
     if sharing_policy is not None:
         params["sharing_policy"] = sharing_policy
+    # run_id (Subtask 8): identifier passthrough for episode-log scoping.
+    if run_id:
+        params["run_id"] = run_id
 
     query_obj = MemoryQuery(
         operation_type="retrieve_memory_raw",
