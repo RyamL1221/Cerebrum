@@ -19,6 +19,9 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
+import random
+import tempfile
 import unittest
 
 from benchmarks.shared_memory.models import (
@@ -31,7 +34,10 @@ from benchmarks.shared_memory.facts import (
     build_real_facts,
     FactRecord,
     CAT_DECOY,
+    DECOY_PERSONAS,
     N_DECOYS,
+    decoy_persona,
+    decoy_persona_at,
 )
 from benchmarks.shared_memory.judge import (
     LLMJudge,
@@ -133,8 +139,27 @@ class MissingFactJudgeParseTest(unittest.TestCase):
         v = _StubJudge(json.dumps(payload)).evaluate("q", "r", facts)
         self.assertEqual(len(v), len(facts))
         for f in facts:
-            self.assertEqual(v[f.fact_id],
-                             {"relevant": True, "reflected": False})
+            self.assertEqual(
+                v[f.fact_id],
+                {"relevant": True, "reflected": False, "reason": ""})
+
+    def test_reason_is_parsed_as_one_line(self):
+        facts = self._facts()
+        payload = {"facts": [
+            {"fact_id": f.fact_id, "relevant": True, "reflected": False,
+             "reason": "Names the blocker\n but the response ignores it."}
+            for f in facts
+        ]}
+        v = _StubJudge(json.dumps(payload)).evaluate("q", "r", facts)
+        for f in facts:
+            self.assertEqual(
+                v[f.fact_id]["reason"],
+                "Names the blocker but the response ignores it.")
+
+    def test_prompt_asks_for_a_reason_per_fact(self):
+        msgs = MissingFactJudge()._build_messages(
+            "q", "r", [{"fact_id": "f1", "text": "t"}])
+        self.assertIn('"reason"', msgs[0]["content"])
 
     def test_malformed_warns_and_returns_empty(self):
         facts = self._facts()
@@ -187,6 +212,140 @@ class MissingFactJudgeParseTest(unittest.TestCase):
         judge = _StubJudge(json.dumps(payload))
         missing = compute_missing_facts("q", "r", facts, judge)
         self.assertNotIn(facts[0].fact_id, {m.fact_id for m in missing})
+
+
+class FactValueTest(unittest.TestCase):
+    """Each fact carries the bare value its sentence was templated from."""
+
+    def test_values_per_category(self):
+        by_cat = {}
+        for f in build_real_facts(_trial_a()):
+            by_cat.setdefault(f.category, []).append(f.value)
+        self.assertEqual(by_cat, {
+            "profile_name": ["Alice"],
+            "profile_tool": ["VS Code", "Git"],
+            "profile_language": ["Python"],
+            "profile_style": ["concise"],
+            "task_project": ["ProjA"],
+            "task_experiment": ["ExpA"],
+            "task_blocker": ["blockerA"],
+            "task_next_step": ["stepA1", "stepA2"],
+        })
+
+    def test_value_is_in_the_text_and_hidden_from_the_judge(self):
+        for f in build_fact_inventory(_trial_a(), decoy_source=_trial_b()):
+            self.assertTrue(f.value)
+            self.assertIn(f.value, f.text)
+            self.assertEqual(set(f.to_judge_dict()), {"fact_id", "text"})
+
+
+class DecoyPoolTest(unittest.TestCase):
+    def test_pool_has_at_least_ten_distinct_personas(self):
+        self.assertGreaterEqual(len(DECOY_PERSONAS), 10)
+        personas = [decoy_persona_at(i) for i in range(len(DECOY_PERSONAS))]
+        self.assertEqual(len({p.user_id for p in personas}), len(personas))
+        self.assertEqual(
+            len({p.profile.user_name for p in personas}), len(personas))
+        # No value is shared between two personas.
+        values = [f.value for p in personas for f in build_real_facts(p)]
+        self.assertEqual(len(values), len(set(values)))
+
+    def test_pick_is_deterministic_and_varies_by_trial(self):
+        picks = [decoy_persona("run", t).user_id for t in range(40)]
+        self.assertEqual(
+            picks, [decoy_persona("run", t).user_id for t in range(40)])
+        self.assertGreaterEqual(len(set(picks)), 8)
+
+    def test_seeded_decoys_are_deterministic_and_span_categories(self):
+        src = decoy_persona_at(0)
+        texts = set()
+        for seed in range(30):
+            a = build_fact_inventory(_trial_a(), src, decoy_seed=str(seed))
+            b = build_fact_inventory(_trial_a(), src, decoy_seed=str(seed))
+            self.assertEqual([f.fact_id for f in a], [f.fact_id for f in b])
+            decoys = [f for f in a if f.is_decoy]
+            self.assertEqual(len(decoys), N_DECOYS)
+            texts.update(f.text for f in decoys)
+        # Unseeded decoys are always the name + first tool; seeded ones
+        # reach the task facts too.
+        self.assertTrue(any("next step" in t for t in texts))
+        self.assertTrue(any("blocked by" in t for t in texts))
+
+    def test_decoy_sharing_a_real_value_is_skipped(self):
+        # user_b's language is the same as user_a's -> not a decoy for a.
+        b = _trial("user_b", "Bob", ["Vim"], "Python", "detailed",
+                   "ProjB", "ExpB", ["blockerB"], ["stepB1"])
+        facts = build_fact_inventory(_trial_a(), decoy_source=b, n_decoys=50)
+        decoy_values = [f.value for f in facts if f.is_decoy]
+        self.assertNotIn("Python", decoy_values)
+        self.assertIn("Vim", decoy_values)
+
+
+class _RecordingJudge(MissingFactJudge):
+    """Marks every fact relevant + not reflected, with a reason."""
+
+    def __init__(self):
+        super().__init__()
+        self.seen = []
+
+    def evaluate(self, query, response, facts):
+        self.seen.append(list(facts))
+        return {f.fact_id: {"relevant": True, "reflected": False,
+                            "reason": f"why {f.fact_id}"} for f in facts}
+
+
+class OrchestratorMissingFactsTest(unittest.TestCase):
+    """_compute_missing_facts_payload on a bare orchestrator (no kernel)."""
+
+    def _orchestrator(self, out_dir):
+        from benchmarks.shared_memory.run_evaluation import (
+            EvaluationOrchestrator,
+        )
+        o = EvaluationOrchestrator.__new__(EvaluationOrchestrator)
+        o.run_id = "run"
+        o.output_dir = out_dir
+        o.missing_facts_enabled = True
+        o.missing_facts_rate = 1.0
+        o.missing_fact_judge = _RecordingJudge()
+        o._mf_rng = random.Random("missing_facts:run")
+        o._decoy_pool = {}
+        o._mf_trial_seq = 0
+        return o
+
+    def test_single_user_run_varies_decoys_across_trials(self):
+        with tempfile.TemporaryDirectory() as d:
+            o = self._orchestrator(d)
+            for _ in range(10):
+                o._compute_missing_facts_payload(_trial_a(), "resp")
+            per_trial = [
+                frozenset(f.text for f in facts if f.is_decoy)
+                for facts in o.missing_fact_judge.seen
+            ]
+        for decoys in per_trial:
+            self.assertEqual(len(decoys), N_DECOYS)
+        # The single bootstrap persona repeated the SAME two decoys on
+        # every trial; the pool must not.
+        self.assertGreaterEqual(len(set(per_trial)), 5)
+        sources = {f.source_user_id for facts in o.missing_fact_judge.seen
+                   for f in facts if f.is_decoy}
+        self.assertGreaterEqual(len(sources), 4)
+
+    def test_payload_has_value_and_no_reason_audit_has_reason(self):
+        with tempfile.TemporaryDirectory() as d:
+            o = self._orchestrator(d)
+            payload = o._compute_missing_facts_payload(_trial_a(), "resp")
+            with open(os.path.join(d, "missing_fact_audit.jsonl")) as fh:
+                [audit] = [json.loads(line) for line in fh]
+        n_real = len(build_real_facts(_trial_a()))
+        self.assertEqual(len(payload), n_real)  # decoys never leave
+        for item in payload:
+            self.assertEqual(
+                set(item), {"fact_id", "text", "category", "value"})
+            self.assertIn(item["value"], item["text"])
+        self.assertEqual(len(audit["facts"]), n_real + N_DECOYS)
+        for row in audit["facts"]:
+            self.assertEqual(row["reason"], f"why {row['fact_id']}")
+            self.assertIn("value", row)
 
 
 # Pinned snapshot of the v1 scoring prompt — if this changes, the

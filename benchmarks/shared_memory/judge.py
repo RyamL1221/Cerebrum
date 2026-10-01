@@ -875,10 +875,11 @@ _MISSING_FACT_SYSTEM = (
     "  reflected: does the response actually draw on, reflect, or act on "
     "this fact — including tone/style, not only verbatim restatement? "
     "(yes/no)\n"
+    "  reason: one short sentence justifying the two decisions.\n"
     "Judge each fact on its own merits; some facts may be irrelevant to "
     "this query. Return ONLY a JSON object of the form:\n"
     '{"facts": [{"fact_id": "<id>", "relevant": true|false, '
-    '"reflected": true|false}, ...]}\n'
+    '"reflected": true|false, "reason": "<one sentence>"}, ...]}\n'
     "Include every fact id exactly once. No prose outside the JSON."
 )
 
@@ -902,8 +903,10 @@ class MissingFactJudge:
     """Separate GPT-5.4 missing-fact auditor (temperature 0).
 
     Independent of :class:`LLMJudge`: its own prompt, its own parse, its
-    own call. Produces a per-fact ``{relevant, reflected}`` verdict; a
-    fact is MISSING when relevant and not reflected. Malformed output is
+    own call. Produces a per-fact ``{relevant, reflected, reason}``
+    verdict; a fact is MISSING when relevant and not reflected. ``reason``
+    is the judge's one-line justification — for the audit file only, it
+    is never forwarded in the missing-facts payload. Malformed output is
     handled with a WARNING and yields an empty verdict set (no raise).
     """
 
@@ -923,7 +926,8 @@ class MissingFactJudge:
 
     def evaluate(self, query: str, response: str,
                  facts: List[Any]) -> Dict[str, Dict[str, bool]]:
-        """Return ``{fact_id: {"relevant": bool, "reflected": bool}}``.
+        """Return ``{fact_id: {"relevant": bool, "reflected": bool,
+        "reason": str}}``.
 
         ``facts`` is a list of ``FactRecord`` (or dicts with
         ``fact_id``/``text``). Decoys must already be mixed in by the
@@ -997,6 +1001,8 @@ class MissingFactJudge:
             out[fid] = {
                 "relevant": bool(entry.get("relevant")),
                 "reflected": bool(entry.get("reflected")),
+                # One line; "" when the judge gave none.
+                "reason": " ".join(str(entry.get("reason") or "").split()),
             }
         if not out:
             logger.warning(

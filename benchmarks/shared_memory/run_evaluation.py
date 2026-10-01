@@ -429,6 +429,9 @@ class EvaluationOrchestrator:
         # Decoy-source cache: first-seen trial_data per distinct user_id, so
         # a trial can draw decoys from a DIFFERENT user deterministically.
         self._decoy_pool: dict = {}
+        # Ordinal of the missing-fact-judged trial within this run; keys
+        # the per-trial pick from the synthetic decoy persona pool.
+        self._mf_trial_seq = 0
 
         self.writer = ResultsWriter(output_dir=output_dir, write_csv=write_csv)
 
@@ -500,38 +503,15 @@ class EvaluationOrchestrator:
                     trial.trial_index, kernel_count, audit_count, profile_name,
                 )
 
-    def _bootstrap_decoy_source(self, avoid_user_id):
-        """A stable synthetic DIFFERENT-user trial to source decoy facts
-        from when the run has only one real user (so the decoy-reliability
-        control still works at 1 user x N interactions). Cached once;
-        fixed content (not model-generated) so decoys are deterministic
-        and provably from a different user."""
-        cached = getattr(self, "_bootstrap_decoy", None)
-        if cached is not None:
-            return cached
-        from benchmarks.shared_memory.models import (
-            SyntheticProfile, SyntheticTaskContext, SyntheticTrialData,
-        )
-        uid = f"decoy_control_{self.run_id or 'x'}"
-        if uid == avoid_user_id:  # astronomically unlikely; keep distinct
-            uid += "_d"
-        src = SyntheticTrialData(
-            profile=SyntheticProfile(
-                user_name="Priya Narayanan",
-                preferred_tools=["Emacs", "Terraform"],
-                preferred_language="Haskell",
-                response_style="verbose"),
-            task_context=SyntheticTaskContext(
-                current_project="Distributed ledger reconciliation",
-                active_experiment="Benchmarking BFT consensus latency",
-                goals=["ship v2"],
-                blockers=["flaky testnet nodes"],
-                next_steps=["add deterministic clock injection"]),
-            follow_up_query="(decoy source)",
-            user_id=uid, session_id=uid,
-        )
-        self._bootstrap_decoy = src
-        return src
+    def _pool_decoy_source(self, trial_seq):
+        """A synthetic DIFFERENT-user trial to source decoy facts from
+        when the run has only one real user (so the decoy-reliability
+        control still works at 1 user x N interactions). Picked per trial
+        from the fixed persona pool in ``facts.py`` — deterministic for a
+        given (run_id, trial ordinal), and varied across a run's trials
+        so the same decoys are not re-judged every interaction."""
+        from benchmarks.shared_memory.facts import decoy_persona
+        return decoy_persona(self.run_id or "x", trial_seq)
 
     def _write_missing_fact_audit(self, trial_data, response, facts, verdicts):
         """Append a per-fact judge-verdict audit row (Subtask 11 live
@@ -551,7 +531,12 @@ class EvaluationOrchestrator:
                 rows.append({
                     "fact_id": f.fact_id, "text": f.text,
                     "category": f.category, "is_decoy": f.is_decoy,
+                    "value": f.value,
+                    "source_category": f.source_category,
                     "relevant": v["relevant"], "reflected": v["reflected"],
+                    # The judge's one-line reason lives ONLY here (audit),
+                    # never in the missing-facts payload sent to the kernel.
+                    "reason": v.get("reason", ""),
                 })
             with open(path, "a", encoding="utf-8") as fh:
                 fh.write(_json.dumps({
@@ -567,7 +552,7 @@ class EvaluationOrchestrator:
     def _compute_missing_facts_payload(self, trial_data, response):
         """Run the SEPARATE missing-fact judge for this trial (Subtask 11).
 
-        Returns a list of ``{fact_id, text, category}`` dicts for the
+        Returns a list of ``{fact_id, text, category, value}`` dicts for the
         relevant-but-absent REAL facts, plus a ``_decoy_audit`` sidecar is
         NOT returned (decoys never leave as misses). Returns ``[]`` when
         the judge is off, not sampled-in this trial, or found no misses.
@@ -596,15 +581,20 @@ class EvaluationOrchestrator:
                     decoy_source = v
                     break
             self._decoy_pool.setdefault(uid, trial_data)
+            trial_seq = self._mf_trial_seq
+            self._mf_trial_seq += 1
             # With a single-user run there is no OTHER already-seen user to
-            # draw decoys from, so bootstrap a stable synthetic different-
-            # user source once (deterministic). This guarantees the
-            # decoy-reliability control works even at 1 user x N interactions
-            # (the spec's live-validation shape).
+            # draw decoys from, so take a synthetic different-user source
+            # from the fixed persona pool, picked deterministically PER
+            # TRIAL. This guarantees the decoy-reliability control works
+            # even at 1 user x N interactions (the spec's live-validation
+            # shape) without repeating one persona's decoys every trial.
             if decoy_source is None:
-                decoy_source = self._bootstrap_decoy_source(uid)
+                decoy_source = self._pool_decoy_source(trial_seq)
 
-            facts = build_fact_inventory(trial_data, decoy_source=decoy_source)
+            facts = build_fact_inventory(
+                trial_data, decoy_source=decoy_source,
+                decoy_seed=f"{self.run_id or 'x'}|{trial_seq}")
             # Shuffle so decoys are not positionally distinguishable; keep it
             # deterministic via the per-run RNG.
             facts = list(facts)
@@ -623,7 +613,8 @@ class EvaluationOrchestrator:
                 if v["relevant"] and not v["reflected"] and not f.is_decoy:
                     missing.append(f)
             return [
-                {"fact_id": f.fact_id, "text": f.text, "category": f.category}
+                {"fact_id": f.fact_id, "text": f.text,
+                 "category": f.category, "value": f.value}
                 for f in missing
             ]
         except Exception as e:  # never crash the trial loop
