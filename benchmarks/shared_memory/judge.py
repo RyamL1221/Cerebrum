@@ -851,3 +851,179 @@ class HybridJudge:
             # keyword component makes no LLM call and adds no tokens.
             token_usage=llm_scores.token_usage,
         )
+
+
+# ===========================================================================
+# Missing-fact judge (Subtask 11) — the SECOND learning signal.
+#
+# A SEPARATE GPT-5.4 call, independent of LLMJudge above. It never touches
+# the 3-score scoring prompt or parsing (proven by a dedicated test). Given
+# the query, the response, and a fact list (reals + decoys mixed, unmarked),
+# it asks the model, per fact: (1) is this fact relevant to answering the
+# query, and (2) is it reflected in the response. A fact is "missing" iff it
+# is relevant AND not reflected.
+# ===========================================================================
+
+# Facts the judge sees are id + text only — no category, no decoy marker.
+_MISSING_FACT_SYSTEM = (
+    "You are auditing whether an assistant's response to a user used the "
+    "information it should have. You are given the user's QUERY, the "
+    "assistant's RESPONSE, and a numbered list of candidate FACTS about "
+    "the user. For EACH fact, decide two things independently:\n"
+    "  relevant: would this fact be useful or appropriate to draw on when "
+    "answering THIS query? (yes/no)\n"
+    "  reflected: does the response actually draw on, reflect, or act on "
+    "this fact — including tone/style, not only verbatim restatement? "
+    "(yes/no)\n"
+    "Judge each fact on its own merits; some facts may be irrelevant to "
+    "this query. Return ONLY a JSON object of the form:\n"
+    '{"facts": [{"fact_id": "<id>", "relevant": true|false, '
+    '"reflected": true|false}, ...]}\n'
+    "Include every fact id exactly once. No prose outside the JSON."
+)
+
+
+def _missing_fact_user_prompt(query: str, response: str,
+                              facts: List[Dict[str, str]]) -> str:
+    lines = [
+        f"QUERY:\n{query}\n",
+        f"RESPONSE:\n{response}\n",
+        "FACTS:",
+    ]
+    for i, f in enumerate(facts):
+        lines.append(f'  {i + 1}. (id={f["fact_id"]}) {f["text"]}')
+    lines.append(
+        '\nReturn the JSON object with a "facts" array, one entry per '
+        "fact id above.")
+    return "\n".join(lines)
+
+
+class MissingFactJudge:
+    """Separate GPT-5.4 missing-fact auditor (temperature 0).
+
+    Independent of :class:`LLMJudge`: its own prompt, its own parse, its
+    own call. Produces a per-fact ``{relevant, reflected}`` verdict; a
+    fact is MISSING when relevant and not reflected. Malformed output is
+    handled with a WARNING and yields an empty verdict set (no raise).
+    """
+
+    def __init__(self, agent_name: str = "missing_fact_judge",
+                 kernel_url: Optional[str] = None,
+                 llms: Optional[list] = None):
+        self.agent_name = agent_name
+        self.kernel_url = kernel_url or config.get_kernel_url()
+        self.llms = llms
+
+    def _build_messages(self, query, response, judge_facts):
+        return [
+            {"role": "system", "content": _MISSING_FACT_SYSTEM},
+            {"role": "user",
+             "content": _missing_fact_user_prompt(query, response, judge_facts)},
+        ]
+
+    def evaluate(self, query: str, response: str,
+                 facts: List[Any]) -> Dict[str, Dict[str, bool]]:
+        """Return ``{fact_id: {"relevant": bool, "reflected": bool}}``.
+
+        ``facts`` is a list of ``FactRecord`` (or dicts with
+        ``fact_id``/``text``). Decoys must already be mixed in by the
+        caller; this method only sees id + text. On any failure or
+        malformed output it logs a WARNING and returns ``{}`` (the caller
+        treats absent verdicts as not-missing — fail safe).
+        """
+        if not facts:
+            return {}
+        judge_facts = [
+            f.to_judge_dict() if hasattr(f, "to_judge_dict")
+            else {"fact_id": f["fact_id"], "text": f["text"]}
+            for f in facts
+        ]
+        messages = self._build_messages(query, response, judge_facts)
+        try:
+            llm_response = llm_chat_with_json_output(
+                agent_name=self.agent_name,
+                messages=messages,
+                base_url=self.kernel_url,
+                response_format={"type": "json_object"},
+                llms=self.llms,
+            )
+            raw = llm_response["response"]["response_message"]
+            if raw is None:
+                from cerebrum.llm.apis import llm_chat
+                llm_response = llm_chat(
+                    agent_name=self.agent_name, messages=messages,
+                    base_url=self.kernel_url, llms=self.llms,
+                )
+                raw = llm_response["response"]["response_message"]
+            return self._parse(raw, {f["fact_id"] for f in judge_facts})
+        except Exception as e:  # never raises into the harness
+            logger.warning("Missing-fact judge call failed: %s", e)
+            return {}
+
+    def _parse(self, raw: Any,
+               known_ids: set) -> Dict[str, Dict[str, bool]]:
+        """Parse the judge's JSON. Malformed output -> WARNING + {}."""
+        if raw is None:
+            logger.warning("Missing-fact judge returned no message.")
+            return {}
+        data = raw
+        if isinstance(raw, str):
+            try:
+                data = json.loads(raw)
+            except json.JSONDecodeError:
+                data = _extract_json_from_text(raw)
+                if data is None:
+                    logger.warning(
+                        "Missing-fact judge returned non-JSON: %s",
+                        str(raw)[:200])
+                    return {}
+        if not isinstance(data, dict) or "facts" not in data:
+            logger.warning(
+                "Missing-fact judge JSON missing 'facts' array: %r",
+                str(data)[:200])
+            return {}
+        out: Dict[str, Dict[str, bool]] = {}
+        entries = data.get("facts")
+        if not isinstance(entries, list):
+            logger.warning("Missing-fact judge 'facts' is not a list: %r",
+                           str(entries)[:120])
+            return {}
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            fid = entry.get("fact_id")
+            if fid not in known_ids:
+                continue  # ignore ids the judge invented
+            out[fid] = {
+                "relevant": bool(entry.get("relevant")),
+                "reflected": bool(entry.get("reflected")),
+            }
+        if not out:
+            logger.warning(
+                "Missing-fact judge produced no usable verdicts.")
+        return out
+
+
+def compute_missing_facts(
+    query: str, response: str, facts: List[Any],
+    judge: "MissingFactJudge",
+) -> List[Any]:
+    """Run the judge and return the subset of REAL facts that are missing
+    (relevant AND not reflected). Decoys are judged (to measure the
+    judge's false-relevance rate) but are NEVER returned as missing — a
+    decoy from another user cannot be a legitimate miss for this user.
+
+    Returns the ``FactRecord`` objects (not dicts) so the caller keeps
+    id/text/category for ``report_reward``'s ``missing_facts``.
+    """
+    verdicts = judge.evaluate(query, response, facts)
+    missing = []
+    for f in facts:
+        fid = f.fact_id if hasattr(f, "fact_id") else f["fact_id"]
+        is_decoy = getattr(f, "is_decoy", False)
+        v = verdicts.get(fid)
+        if v is None:
+            continue
+        if v["relevant"] and not v["reflected"] and not is_decoy:
+            missing.append(f)
+    return missing

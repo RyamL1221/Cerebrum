@@ -297,7 +297,56 @@ def build_arg_parser() -> argparse.ArgumentParser:
             "them with harness-side audit results for ground truth verification."
         ),
     )
+    parser.add_argument(
+        "--missing-facts",
+        type=str,
+        default="off",
+        help=(
+            "Enable the Subtask-11 missing-fact judge (a SEPARATE GPT-5.4 "
+            "call; does not change the 3 scoring scores). One of: 'off' "
+            "(default — existing runs unaffected), 'all' (judge every "
+            "trial), or 'sample:<p>' (judge each trial with probability p, "
+            "e.g. 'sample:0.3'). Missing facts are sent in report_reward's "
+            "trial_metadata and land in the reward episode event's "
+            "missing_facts field."
+        ),
+    )
+    parser.add_argument(
+        "--missing-facts-model",
+        type=str,
+        default=None,
+        help=(
+            "Model for the missing-fact judge (name:backend). Defaults to "
+            "--judge-model. The spec runs this on gpt-5.4:azure while the "
+            "assistant/scoring judge may be a local model."
+        ),
+    )
     return parser
+
+
+def _parse_missing_facts_mode(spec: str):
+    """Parse the --missing-facts spec into (enabled, sample_rate).
+
+    'off' -> (False, 0.0); 'all' -> (True, 1.0);
+    'sample:<p>' -> (True, p) with 0 < p <= 1.
+    """
+    spec = (spec or "off").strip().lower()
+    if spec == "off":
+        return (False, 0.0)
+    if spec == "all":
+        return (True, 1.0)
+    if spec.startswith("sample:"):
+        try:
+            p = float(spec.split(":", 1)[1])
+        except (ValueError, IndexError):
+            raise ValueError(f"invalid --missing-facts sample spec: {spec!r}")
+        if not (0.0 < p <= 1.0):
+            raise ValueError(
+                f"--missing-facts sample probability must be in (0,1]; "
+                f"got {p}")
+        return (True, p)
+    raise ValueError(
+        f"--missing-facts must be off|all|sample:<p>; got {spec!r}")
 
 
 class EvaluationOrchestrator:
@@ -330,6 +379,8 @@ class EvaluationOrchestrator:
         rubric_version: str = "v1",
         users: int | None = None,
         interactions_per_user: int = 1,
+        missing_facts: str = "off",
+        missing_facts_llms: list | None = None,
     ):
         self.trials = trials
         self.output_dir = output_dir
@@ -356,6 +407,28 @@ class EvaluationOrchestrator:
 
         self.judge = HybridJudge(llms=self.judge_llms, rubric_version=self.rubric_version)
         self.judge.llm_judge.kernel_url = resolved_url
+
+        # Missing-fact judge (Subtask 11) — a SEPARATE call, off by default.
+        self.missing_facts_enabled, self.missing_facts_rate = (
+            _parse_missing_facts_mode(missing_facts)
+        )
+        self.missing_fact_judge = None
+        if self.missing_facts_enabled:
+            from benchmarks.shared_memory.judge import MissingFactJudge
+            # The missing-fact judge can use a DIFFERENT model from the
+            # 3-score judge (the spec runs it on GPT-5.4 while the
+            # assistant/scoring may be qwen). Falls back to judge_llms.
+            self.missing_fact_judge = MissingFactJudge(
+                kernel_url=resolved_url,
+                llms=(missing_facts_llms or self.judge_llms))
+        # Deterministic per-run RNG for sampling + decoy selection.
+        import random as _random
+        self._mf_rng = _random.Random(
+            f"missing_facts:{self.run_id}" if self.run_id else 1234
+        )
+        # Decoy-source cache: first-seen trial_data per distinct user_id, so
+        # a trial can draw decoys from a DIFFERENT user deterministically.
+        self._decoy_pool: dict = {}
 
         self.writer = ResultsWriter(output_dir=output_dir, write_csv=write_csv)
 
@@ -426,6 +499,136 @@ class EvaluationOrchestrator:
                     "Trial %d: Kernel log (%d) and audit (%d) agree for '%s'.",
                     trial.trial_index, kernel_count, audit_count, profile_name,
                 )
+
+    def _bootstrap_decoy_source(self, avoid_user_id):
+        """A stable synthetic DIFFERENT-user trial to source decoy facts
+        from when the run has only one real user (so the decoy-reliability
+        control still works at 1 user x N interactions). Cached once;
+        fixed content (not model-generated) so decoys are deterministic
+        and provably from a different user."""
+        cached = getattr(self, "_bootstrap_decoy", None)
+        if cached is not None:
+            return cached
+        from benchmarks.shared_memory.models import (
+            SyntheticProfile, SyntheticTaskContext, SyntheticTrialData,
+        )
+        uid = f"decoy_control_{self.run_id or 'x'}"
+        if uid == avoid_user_id:  # astronomically unlikely; keep distinct
+            uid += "_d"
+        src = SyntheticTrialData(
+            profile=SyntheticProfile(
+                user_name="Priya Narayanan",
+                preferred_tools=["Emacs", "Terraform"],
+                preferred_language="Haskell",
+                response_style="verbose"),
+            task_context=SyntheticTaskContext(
+                current_project="Distributed ledger reconciliation",
+                active_experiment="Benchmarking BFT consensus latency",
+                goals=["ship v2"],
+                blockers=["flaky testnet nodes"],
+                next_steps=["add deterministic clock injection"]),
+            follow_up_query="(decoy source)",
+            user_id=uid, session_id=uid,
+        )
+        self._bootstrap_decoy = src
+        return src
+
+    def _write_missing_fact_audit(self, trial_data, response, facts, verdicts):
+        """Append a per-fact judge-verdict audit row (Subtask 11 live
+        validation): decoy false-relevance + sampled judgments. One JSONL
+        line per trial under ``<output_dir>/missing_fact_audit.jsonl``.
+        Best-effort; never raises into the trial loop."""
+        try:
+            import os as _os
+            import json as _json
+            _os.makedirs(self.output_dir, exist_ok=True)
+            path = _os.path.join(self.output_dir, "missing_fact_audit.jsonl")
+            rows = []
+            for f in facts:
+                v = verdicts.get(f.fact_id)
+                if v is None:
+                    continue
+                rows.append({
+                    "fact_id": f.fact_id, "text": f.text,
+                    "category": f.category, "is_decoy": f.is_decoy,
+                    "relevant": v["relevant"], "reflected": v["reflected"],
+                })
+            with open(path, "a", encoding="utf-8") as fh:
+                fh.write(_json.dumps({
+                    "run_id": self.run_id,
+                    "user_id": getattr(trial_data, "user_id", ""),
+                    "query": trial_data.follow_up_query,
+                    "response": response,
+                    "facts": rows,
+                }) + "\n")
+        except Exception as e:
+            logger.warning("missing-fact audit write failed: %s", e)
+
+    def _compute_missing_facts_payload(self, trial_data, response):
+        """Run the SEPARATE missing-fact judge for this trial (Subtask 11).
+
+        Returns a list of ``{fact_id, text, category}`` dicts for the
+        relevant-but-absent REAL facts, plus a ``_decoy_audit`` sidecar is
+        NOT returned (decoys never leave as misses). Returns ``[]`` when
+        the judge is off, not sampled-in this trial, or found no misses.
+        Never raises into the trial loop.
+        """
+        if not self.missing_facts_enabled or self.missing_fact_judge is None:
+            return []
+        # Sampling: judge each trial with probability missing_facts_rate.
+        if self.missing_facts_rate < 1.0:
+            if self._mf_rng.random() > self.missing_facts_rate:
+                return []
+        try:
+            from benchmarks.shared_memory.facts import (
+                build_fact_inventory, build_real_facts,
+            )
+            from benchmarks.shared_memory.judge import compute_missing_facts
+
+            uid = getattr(trial_data, "user_id", "") or getattr(
+                trial_data, "session_id", "")
+            # Register this user's data as a decoy source for OTHER users,
+            # and pick an already-seen DIFFERENT user as this trial's decoy
+            # source (deterministic: first different key in insertion order).
+            decoy_source = None
+            for k, v in self._decoy_pool.items():
+                if k != uid:
+                    decoy_source = v
+                    break
+            self._decoy_pool.setdefault(uid, trial_data)
+            # With a single-user run there is no OTHER already-seen user to
+            # draw decoys from, so bootstrap a stable synthetic different-
+            # user source once (deterministic). This guarantees the
+            # decoy-reliability control works even at 1 user x N interactions
+            # (the spec's live-validation shape).
+            if decoy_source is None:
+                decoy_source = self._bootstrap_decoy_source(uid)
+
+            facts = build_fact_inventory(trial_data, decoy_source=decoy_source)
+            # Shuffle so decoys are not positionally distinguishable; keep it
+            # deterministic via the per-run RNG.
+            facts = list(facts)
+            self._mf_rng.shuffle(facts)
+            # Get the raw per-fact verdicts ONCE so we can both derive the
+            # missing reals AND write a reliability/sample audit (decoy
+            # false-relevance + sampled judgments with reasoning).
+            verdicts = self.missing_fact_judge.evaluate(
+                trial_data.follow_up_query, response, facts)
+            self._write_missing_fact_audit(trial_data, response, facts, verdicts)
+            missing = []
+            for f in facts:
+                v = verdicts.get(f.fact_id)
+                if v is None:
+                    continue
+                if v["relevant"] and not v["reflected"] and not f.is_decoy:
+                    missing.append(f)
+            return [
+                {"fact_id": f.fact_id, "text": f.text, "category": f.category}
+                for f in missing
+            ]
+        except Exception as e:  # never crash the trial loop
+            logger.warning("Missing-fact computation failed: %s", e)
+            return []
 
     def run_single_trial(
         self,
@@ -529,6 +732,13 @@ class EvaluationOrchestrator:
             logger.warning("Trial %d: judge evaluation failed: %s", trial_index, e)
             scores = JudgeScores()
 
+        # Step 3b (Subtask 11): the SEPARATE missing-fact judge. Off unless
+        # --missing-facts is set. Produces the list of relevant-but-absent
+        # facts (reals only; decoys are judged for reliability but never
+        # returned as missing). Never affects the 3 scores above.
+        missing_facts_payload = self._compute_missing_facts_payload(
+            trial_data, pipeline_result.assistant_response)
+
         # ----------------------------------------------------------------
         # report_reward: log locally AND send to the kernel (post-judging).
         #
@@ -623,6 +833,12 @@ class EvaluationOrchestrator:
                     "task_usage_score": scores.task_usage_score,
                     "integration_score": scores.integration_score,
                 },
+                # Subtask 11: relevant-but-absent facts (id, text, category)
+                # from the SEPARATE missing-fact judge. Empty list when the
+                # judge is off or found no misses. Lands in the kernel's
+                # reward episode event ``missing_facts`` field; the kernel's
+                # attribution subscriber emits one miss event per entry.
+                "missing_facts": missing_facts_payload,
             }
             reward_url = f"{config.get_kernel_url().rstrip('/')}/memory/report_reward"
             reward_response = requests.post(
@@ -1113,6 +1329,8 @@ def main():
         rubric_version=args.rubric_version,
         users=args.users,
         interactions_per_user=args.interactions_per_user,
+        missing_facts=args.missing_facts,
+        missing_facts_llms=_parse_model_arg(args.missing_facts_model),
     )
 
     experiment = orchestrator.run()
