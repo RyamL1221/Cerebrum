@@ -288,6 +288,30 @@ def build_arg_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--dataset",
+        type=str,
+        default=None,
+        help=(
+            "Path to a fixed benchmark dataset file "
+            "(benchmarks/shared_memory/dataset.py). With a dataset, "
+            "--users N --interactions-per-user M replay the first N users "
+            "and M interactions of --split, and NO synthetic data is "
+            "generated. Requires --users. Asking for more users or "
+            "interactions than the split holds is an error."
+        ),
+    )
+    parser.add_argument(
+        "--split",
+        type=str,
+        default="dev",
+        choices=["dev", "test"],
+        help=(
+            "Dataset split to replay (default: dev). All development, "
+            "pilots and tuning use dev; test is for the final evaluation "
+            "only. Only used with --dataset."
+        ),
+    )
+    parser.add_argument(
         "--kernel-logs",
         type=str,
         default=None,
@@ -322,6 +346,24 @@ def build_arg_parser() -> argparse.ArgumentParser:
         ),
     )
     return parser
+
+
+class _NoGeneration:
+    """Stands in for the synthetic-data generator on a ``--dataset`` run.
+
+    A dataset run replays stored users; any attempt to generate data is
+    a bug, so every generator method raises instead of calling a model.
+    """
+
+    def __init__(self, dataset_path: str):
+        self._dataset_path = dataset_path
+
+    def __getattr__(self, name: str):
+        raise RuntimeError(
+            f"synthetic data generation ({name}) was requested on a "
+            f"--dataset run ({self._dataset_path}); a dataset run must "
+            "not generate data"
+        )
 
 
 def _parse_missing_facts_mode(spec: str):
@@ -381,6 +423,8 @@ class EvaluationOrchestrator:
         interactions_per_user: int = 1,
         missing_facts: str = "off",
         missing_facts_llms: list | None = None,
+        dataset: str | None = None,
+        split: str = "dev",
     ):
         self.trials = trials
         self.output_dir = output_dir
@@ -404,6 +448,35 @@ class EvaluationOrchestrator:
 
         self.generator = SyntheticDataGenerator(llms=self.assistant_llms, run_id=self.run_id)
         self.generator.kernel_url = resolved_url
+
+        # Fixed dataset (--dataset): the run replays stored users instead
+        # of generating them. The sessions are built here, so a request
+        # that does not fit the split fails before anything runs, and the
+        # generator is replaced by a guard: no generation call can be
+        # made by accident.
+        self.dataset_metadata: dict | None = None
+        self._dataset_sessions: list | None = None
+        if dataset is not None:
+            from benchmarks.shared_memory.dataset import BenchmarkDataset
+            if self.users is None:
+                raise ValueError(
+                    "--dataset requires --users (accumulating-session mode)."
+                )
+            if condition is not None or method == "all":
+                raise ValueError(
+                    "--dataset is supported with a single --method only."
+                )
+            loaded = BenchmarkDataset.load(dataset)
+            # User ids stay run-scoped; generate a discriminator when
+            # the caller gave none, exactly as the generator did.
+            self.run_id = self.run_id or self.generator.run_id
+            self._dataset_sessions = loaded.sessions(
+                split, self.users, self.interactions_per_user, self.run_id
+            )
+            self.dataset_metadata = loaded.metadata(
+                split, self.users, self.interactions_per_user
+            )
+            self.generator = _NoGeneration(dataset)
 
         self.judge = HybridJudge(llms=self.judge_llms, rubric_version=self.rubric_version)
         self.judge.llm_judge.kernel_url = resolved_url
@@ -1165,6 +1238,9 @@ class EvaluationOrchestrator:
                 gen_error: Exception | None = None
                 if self.method == "all":
                     session = self._session_cache.get(session_idx)
+                if self._dataset_sessions is not None:
+                    # Fixed dataset: replay, never generate.
+                    session = self._dataset_sessions[session_idx]
                 if session is None:
                     try:
                         session = self.generator.generate_session(
@@ -1277,6 +1353,7 @@ class EvaluationOrchestrator:
             assistant_model=_format_model_label(self.assistant_llms),
             judge_model=_format_model_label(self.judge_llms),
             gating_status_by_method=gating_status_by_method,
+            dataset=self.dataset_metadata,
         )
 
         experiment = ExperimentResults(
@@ -1307,6 +1384,9 @@ def main():
         format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
     )
 
+    if args.dataset is not None and args.users is None:
+        parser.error("--dataset requires --users")
+
     orchestrator = EvaluationOrchestrator(
         trials=args.trials,
         output_dir=args.output,
@@ -1322,6 +1402,8 @@ def main():
         interactions_per_user=args.interactions_per_user,
         missing_facts=args.missing_facts,
         missing_facts_llms=_parse_model_arg(args.missing_facts_model),
+        dataset=args.dataset,
+        split=args.split,
     )
 
     experiment = orchestrator.run()

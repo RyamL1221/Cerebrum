@@ -334,6 +334,11 @@ class ExperimentMetadata(BaseModel):
     # non-verified method (naive_concat/vanilla_rag/mem0_default) is simply
     # absent from the dict.
     gating_status_by_method: Optional[Dict[str, Dict]] = None
+    # Fixed-dataset provenance (``run_evaluation.py --dataset``): the file
+    # path, name, format version and sha256, the split, and the user keys
+    # replayed, as returned by ``BenchmarkDataset.metadata``. None when the
+    # run generated its own synthetic users (not comparable across runs).
+    dataset: Optional[Dict] = None
 
 
 class ConditionResults(BaseModel):
