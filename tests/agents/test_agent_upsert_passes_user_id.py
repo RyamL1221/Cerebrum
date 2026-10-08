@@ -1,4 +1,4 @@
-"""Regression tests: agent upsert methods pass user_id to search_memories.
+"""Regression tests: agent upsert methods pass user_id to search_memories_raw.
 
 Verifies that ProfileAgent._upsert_profile_memory and
 TaskAgent._upsert_task_memory pass user_id as a keyword argument to
@@ -15,7 +15,7 @@ from unittest.mock import patch, MagicMock
 
 
 def test_profile_agent_upsert_passes_user_id():
-    """ProfileAgent._upsert_profile_memory passes user_id=user_id to search_memories."""
+    """ProfileAgent._upsert_profile_memory passes user_id=user_id to search_memories_raw."""
     from cerebrum.example.agents.profile_agent.agent import ProfileAgent
 
     user_id = "test_user_alice_99"
@@ -28,7 +28,7 @@ def test_profile_agent_upsert_passes_user_id():
 
     # Mock search_memories at the agent's import location
     with patch(
-        "cerebrum.example.agents.profile_agent.agent.search_memories"
+        "cerebrum.example.agents.profile_agent.agent.search_memories_raw"
     ) as mock_search:
         mock_search.return_value = {"response": {"search_results": []}}
 
@@ -73,7 +73,7 @@ def test_profile_agent_upsert_passes_user_id():
 
 
 def test_task_agent_upsert_passes_user_id():
-    """TaskAgent._upsert_task_memory passes user_id=user_id to search_memories."""
+    """TaskAgent._upsert_task_memory passes user_id=user_id to search_memories_raw."""
     from cerebrum.example.agents.task_agent.agent import TaskAgent
 
     user_id = "test_user_bob_42"
@@ -87,7 +87,7 @@ def test_task_agent_upsert_passes_user_id():
 
     # Mock search_memories at the agent's import location
     with patch(
-        "cerebrum.example.agents.task_agent.agent.search_memories"
+        "cerebrum.example.agents.task_agent.agent.search_memories_raw"
     ) as mock_search:
         mock_search.return_value = {"response": {"search_results": []}}
 

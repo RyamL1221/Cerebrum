@@ -7,7 +7,7 @@ from cerebrum.memory.apis import create_memory, update_memory, search_memories_r
 from cerebrum.config.config_manager import config
 
 from cerebrum.example.agents.shared_memory_utils import (
-    build_memory_metadata,
+    upsert_single_memory,
     FIELD_SHARING_POLICY,
     MEMORY_TYPE_PROFILE,
     POLICY_PRIVATE,
@@ -159,95 +159,28 @@ class ProfileAgent:
         return profile_data
 
     def _upsert_profile_memory(self, user_id: str, profile_data: dict) -> list:
-        """Search for existing profile memories, update or create.
+        """Write the user's single profile memory: update it if it
+        exists, otherwise create it.
+
+        The content is normalized to the schema keys first. The
+        existence check uses the gate-bypassing raw retrieval (a strict
+        retrieve gate must not hide the existing record) and asks for
+        every memory of the user, filtered by memory type.
 
         Args:
             user_id: Identifier for the user this memory pertains to.
             profile_data: Extracted profile dict to store.
 
         Returns:
-            List of memory IDs that were created or updated.
+            List with the memory ID that was created or updated.
         """
-        memory_ids = []
-        content = json.dumps(profile_data)
-
-        # Search for existing profile memories. Use the gate-bypassing
-        # raw retrieval so the update-vs-create existence check is NOT
-        # filtered by the adaptive similarity/redundancy gates (see
-        # task_agent for the full rationale — a strict/converged gate
-        # would hide the existing profile record and force a spurious
-        # create that the novelty add-gate then rejects).
-        search_response = search_memories_raw(
-            agent_name=self.agent_name,
-            query=f"profile {user_id}",
+        return upsert_single_memory(
+            self, user_id, MEMORY_TYPE_PROFILE, profile_data,
+            search=search_memories_raw,
+            update=update_memory,
+            create=create_memory,
             base_url=aios_kernel_url,
-            user_id=user_id,
-            run_id=getattr(self, "run_id", None),
         )
-
-        existing_results = []
-        if search_response and isinstance(search_response, dict):
-            resp = search_response.get("response", {})
-            if resp and isinstance(resp, dict):
-                existing_results = resp.get("search_results", []) or []
-
-        # Filter for profile-type memories owned by this agent
-        matching = [
-            r for r in existing_results
-            if r.get("metadata", {}).get("memory_type") == MEMORY_TYPE_PROFILE
-        ]
-
-        if matching:
-            # Update existing profile memory
-            for mem in matching:
-                memory_id = mem.get("memory_id", mem.get("id", ""))
-                if memory_id:
-                    update_memory(
-                        agent_name=self.agent_name,
-                        memory_id=memory_id,
-                        content=content,
-                        base_url=aios_kernel_url,
-                    )
-                    memory_ids.append(memory_id)
-        else:
-            # Create new profile memory. Carry the run's trial_id and
-            # model-under-test as metadata identifiers (set on the agent
-            # by the harness) so the kernel can attribute the write to
-            # the trial and resolve per-model gate thresholds. Identifier
-            # passthrough only — no memory logic here.
-            _extra = {}
-            _tid = getattr(self, "trial_id", None)
-            _model = getattr(self, "llm_core", None)
-            _rid = getattr(self, "run_id", None)
-            if _tid is not None:
-                _extra["trial_id"] = _tid
-            if _model:
-                _extra["llm_core"] = _model
-            # run_id (Subtask 8): tags the write so the kernel's episode
-            # log scopes it to the harness run. Identifier passthrough.
-            if _rid is not None:
-                _extra["run_id"] = _rid
-            metadata = build_memory_metadata(
-                owner_agent=self.agent_name,
-                user_id=user_id,
-                memory_type=MEMORY_TYPE_PROFILE,
-                sharing_policy=POLICY_SHARED if getattr(self, 'share_memory', False) else POLICY_PRIVATE,
-                **_extra,
-            )
-            create_response = create_memory(
-                agent_name=self.agent_name,
-                content=content,
-                metadata=metadata,
-                base_url=aios_kernel_url,
-            )
-            if create_response and isinstance(create_response, dict):
-                resp = create_response.get("response", {})
-                if resp and isinstance(resp, dict):
-                    mid = resp.get("memory_id", "")
-                    if mid:
-                        memory_ids.append(mid)
-
-        return memory_ids
 
     def share_memory(self, memory_id: str) -> None:
         """Phase 2: Mark a profile memory as shared.

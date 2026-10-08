@@ -7,7 +7,7 @@ from cerebrum.memory.apis import create_memory, update_memory, search_memories_r
 from cerebrum.config.config_manager import config
 
 from cerebrum.example.agents.shared_memory_utils import (
-    build_memory_metadata,
+    upsert_single_memory,
     FIELD_SHARING_POLICY,
     MEMORY_TYPE_TASK_CONTEXT,
     POLICY_PRIVATE,
@@ -171,92 +171,28 @@ class TaskAgent:
         return context_data
 
     def _upsert_task_memory(self, user_id: str, context_data: dict) -> list:
-        """Search for existing task context memories, update or create.
+        """Write the user's single task context memory: update it if it
+        exists, otherwise create it.
+
+        The content is normalized to the schema keys first. The
+        existence check uses the gate-bypassing raw retrieval (a strict
+        retrieve gate must not hide the existing record) and asks for
+        every memory of the user, filtered by memory type.
 
         Args:
             user_id: Identifier for the user this memory pertains to.
             context_data: Extracted task context dict to store.
 
         Returns:
-            List of memory IDs that were created or updated.
+            List with the memory ID that was created or updated.
         """
-        memory_ids = []
-        content = json.dumps(context_data)
-
-        # Search for existing task context memories. Use the
-        # gate-bypassing raw retrieval so the update-vs-create existence
-        # check is NOT filtered by the adaptive similarity/redundancy
-        # gates — otherwise a strict/converged gate hides the existing
-        # task_context record, forcing a spurious create that the
-        # novelty add-gate then rejects (memory never evolves in place).
-        search_response = search_memories_raw(
-            agent_name=self.agent_name,
-            query=f"task context {user_id}",
+        return upsert_single_memory(
+            self, user_id, MEMORY_TYPE_TASK_CONTEXT, context_data,
+            search=search_memories_raw,
+            update=update_memory,
+            create=create_memory,
             base_url=aios_kernel_url,
-            user_id=user_id,
-            run_id=getattr(self, "run_id", None),
         )
-
-        existing_results = []
-        if search_response and isinstance(search_response, dict):
-            resp = search_response.get("response", {})
-            if resp and isinstance(resp, dict):
-                existing_results = resp.get("search_results", []) or []
-
-        # Filter for task_context-type memories owned by this agent
-        matching = [
-            r for r in existing_results
-            if r.get("metadata", {}).get("memory_type") == MEMORY_TYPE_TASK_CONTEXT
-        ]
-
-        if matching:
-            # Update existing task context memory
-            for mem in matching:
-                memory_id = mem.get("memory_id", mem.get("id", ""))
-                if memory_id:
-                    update_memory(
-                        agent_name=self.agent_name,
-                        memory_id=memory_id,
-                        content=content,
-                        base_url=aios_kernel_url,
-                    )
-                    memory_ids.append(memory_id)
-        else:
-            # Create new task context memory. Carry trial_id + run model
-            # as metadata identifiers (set on the agent by the harness)
-            # for trial attribution + per-model gate thresholds.
-            _extra = {}
-            _tid = getattr(self, "trial_id", None)
-            _model = getattr(self, "llm_core", None)
-            _rid = getattr(self, "run_id", None)
-            if _tid is not None:
-                _extra["trial_id"] = _tid
-            if _model:
-                _extra["llm_core"] = _model
-            # run_id (Subtask 8): episode-log run scoping. Passthrough.
-            if _rid is not None:
-                _extra["run_id"] = _rid
-            metadata = build_memory_metadata(
-                owner_agent=self.agent_name,
-                user_id=user_id,
-                memory_type=MEMORY_TYPE_TASK_CONTEXT,
-                sharing_policy=POLICY_SHARED if getattr(self, 'share_memory', False) else POLICY_PRIVATE,
-                **_extra,
-            )
-            create_response = create_memory(
-                agent_name=self.agent_name,
-                content=content,
-                metadata=metadata,
-                base_url=aios_kernel_url,
-            )
-            if create_response and isinstance(create_response, dict):
-                resp = create_response.get("response", {})
-                if resp and isinstance(resp, dict):
-                    mid = resp.get("memory_id", "")
-                    if mid:
-                        memory_ids.append(mid)
-
-        return memory_ids
 
     def share_memory(self, memory_id: str) -> None:
         """Phase 2: Mark a task context memory as shared.
