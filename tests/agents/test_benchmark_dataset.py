@@ -179,6 +179,106 @@ def test_generation_gives_up_after_max_attempts():
             users=1, interactions=2, max_attempts=2, workers=1)
 
 
+# --- resumable generation --------------------------------------------------
+FILE_KW = dict(
+    users=6, interactions=3, name="unit", generator_model="fake:model",
+    dev=3, test=3, workers=1, created_at="2026-10-08T00:00:00+00:00",
+    cerebrum_commit="abc123")
+
+
+def _recording(calls, stop_at=None):
+    """Mock generator. From slot ``stop_at`` on, every call raises as
+    in a killed process: nothing is generated after the kill."""
+    dead = []
+
+    def make(seed_index, interactions):
+        if dead or seed_index == stop_at:
+            dead.append(seed_index)
+            raise KeyboardInterrupt
+        calls.append(seed_index)
+        return make_session(seed_index, interactions)
+    return make
+
+
+def test_interrupted_generation_resumes_to_the_same_file(tmp_path):
+    clean = str(tmp_path / "clean.json")
+    ds.generate_dataset_file(_recording([]), clean, **FILE_KW)
+
+    out = str(tmp_path / "resumed.json")
+    partial = ds.checkpoint_path_for(out)
+    assert partial == out + ".partial.jsonl"
+    with pytest.raises(KeyboardInterrupt):
+        ds.generate_dataset_file(_recording([], stop_at=3), out, **FILE_KW)
+    # Nothing but the checkpoint exists, one line per finished user.
+    assert not (tmp_path / "resumed.json").exists()
+    lines = open(partial, encoding="utf-8").read().splitlines()
+    assert [json.loads(line)["slot"] for line in lines] == [0, 1, 2]
+
+    calls = []
+    progress = []
+    data, _, problems = ds.generate_dataset_file(
+        _recording(calls), out, progress=progress.append, **FILE_KW)
+    # The generator is never called for checkpointed users.
+    assert sorted(calls) == [3, 4, 5]
+    assert problems == [] and data["generation"]["resumes"] == 1
+    assert not (tmp_path / "resumed.json.partial.jsonl").exists()
+    # Byte-identical to the uninterrupted file, but for the resume count.
+    clean_text = open(clean, encoding="utf-8").read()
+    assert '"resumes": 0' in clean_text
+    assert open(out, encoding="utf-8").read() == clean_text.replace(
+        '"resumes": 0', '"resumes": 1')
+    assert data["sha256"] == ds.BenchmarkDataset.load(clean).sha256
+    # One progress line per user generated in this run.
+    ok = [m for m in progress if " ok " in m]
+    assert len(ok) == 3 and all(
+        m.startswith("user ") and "/6 ok" in m and "elapsed=" in m
+        and "calls=" in m for m in ok)
+
+
+def test_corrupt_last_checkpoint_line_is_regenerated(tmp_path):
+    out = str(tmp_path / "d.json")
+    partial = ds.checkpoint_path_for(out)
+    with pytest.raises(KeyboardInterrupt):
+        ds.generate_dataset_file(_recording([], stop_at=4), out, **FILE_KW)
+    text = open(partial, encoding="utf-8").read()
+    assert text.count("\n") == 4
+    # The run was killed while writing the last line.
+    with open(partial, "w", encoding="utf-8") as fh:
+        fh.write(text[:-40])
+
+    calls = []
+    data, _, problems = ds.generate_dataset_file(
+        _recording(calls), out, **FILE_KW)
+    assert sorted(calls) == [3, 4, 5]
+    assert problems == []
+    assert [u["user_key"][:4] for u in data["users"]] == [
+        f"u{i:03d}" for i in range(6)]
+    clean = str(tmp_path / "clean.json")
+    ds.generate_dataset_file(_recording([]), clean, **FILE_KW)
+    assert data["sha256"] == ds.BenchmarkDataset.load(clean).sha256
+
+
+def test_retries_before_an_interruption_are_still_reported(tmp_path):
+    out = str(tmp_path / "d.json")
+
+    def flaky(seed_index, interactions):
+        slot, attempt = seed_index % 1000, seed_index // 1000
+        if slot == 1 and attempt == 0:
+            raise ValueError("bad JSON")
+        if slot >= 3 or (slot == 1 and attempt == 1):
+            raise KeyboardInterrupt  # killed before slot 1 was retried
+        return make_session(slot, interactions)
+
+    with pytest.raises(KeyboardInterrupt):
+        ds.generate_dataset_file(flaky, out, **FILE_KW)
+    data, _, _ = ds.generate_dataset_file(_recording([]), out, **FILE_KW)
+    assert data["generation"] == {
+        "attempts": 7, "failures": 1,
+        "failure_reasons": {"generation error: ValueError": 1},
+        "resumes": 1,
+    }
+
+
 # --- replay ----------------------------------------------------------------
 
 def test_range_errors(dataset_path):

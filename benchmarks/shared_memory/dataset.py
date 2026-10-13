@@ -13,6 +13,12 @@ Generate (needs a running kernel that serves the generator model)::
         --interactions 12 --generator-model gpt-4o:azure \\
         --out benchmarks/shared_memory/datasets/pm_v1.json
 
+Generation is resumable. Each user's session is appended to
+``<out>.partial.jsonl`` as soon as it passes validation; a run that is
+killed is continued by running the same command again, which skips the
+users already in the checkpoint. The dataset file itself is written
+only once every user is present, and the checkpoint is then removed.
+
 Inspect / re-validate a file::
 
     python -m benchmarks.shared_memory.dataset validate \\
@@ -26,7 +32,7 @@ File format (``format_version`` 1), a single JSON object::
               follow_up_query, plausible_actions}]}],
     splits: {"dev": [user_key...], "test": [user_key...]},
     validation: {...statistics computed at generation time...},
-    generation: {attempts, failures, failure_reasons},
+    generation: {attempts, failures, failure_reasons, resumes},
     sha256: hex digest of the content (see ``content_sha256``)
 
 Standing rule: all development, pilots and tuning use the ``dev``
@@ -42,7 +48,9 @@ import os
 import re
 import subprocess
 import sys
-from concurrent.futures import ThreadPoolExecutor, as_completed
+import threading
+import time
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -418,6 +426,121 @@ def build_dataset(
     return data
 
 
+def checkpoint_path_for(out: str) -> str:
+    """The checkpoint file of a dataset being generated at ``out``."""
+    return out + ".partial.jsonl"
+
+
+def _session_from_user(user: Dict[str, Any]) -> SyntheticSession:
+    """Rebuild a generated session from its checkpointed ``users``
+    entry (run-scoped ids are placeholders, as in generation)."""
+    profile = SyntheticProfile(**user["profile"])
+    return SyntheticSession(
+        session_id="gen", user_id="gen", profile=profile,
+        interactions=[
+            SyntheticTrialData(
+                profile=profile,
+                task_context=SyntheticTaskContext(**item["task_context"]),
+                follow_up_query=item["follow_up_query"],
+                plausible_actions=list(item.get("plausible_actions") or []),
+                user_id="gen", session_id="gen", interaction_index=n,
+            )
+            for n, item in enumerate(user["interactions"])
+        ],
+    )
+
+
+def read_checkpoint(
+    path: str, users: int, interactions: int,
+) -> Tuple[
+        Dict[int, Dict[str, Any]], Dict[int, List[List[str]]], int, int]:
+    """Read a generation checkpoint.
+
+    Each line is one accepted user — ``{"slot", "attempts",
+    "failure_reasons", "user"}`` — or a bookkeeping line: ``{"rejected":
+    slot, "reasons": [...]}`` for a discarded candidate, ``{"resumed":
+    true}`` each time a run continued from the file. A line that does
+    not parse, does not validate, repeats a slot or a user name, or has
+    the wrong number of interactions (e.g. a last line cut short when
+    the run was killed) is discarded, so that user is generated again.
+
+    Returns:
+        ``(records by slot, rejections by slot of users not accepted
+        yet, resumes so far, lines discarded)``.
+    """
+    records: Dict[int, Dict[str, Any]] = {}
+    rejected: Dict[int, List[List[str]]] = {}
+    names = set()
+    resumes = discarded = 0
+    if not os.path.exists(path):
+        return records, rejected, resumes, discarded
+    with open(path, encoding="utf-8") as fh:
+        lines = fh.read().split("\n")
+    for line in lines:
+        if not line.strip():
+            continue
+        try:
+            record = json.loads(line)
+            if record.get("resumed") is True:
+                resumes += 1
+                continue
+            if "rejected" in record:
+                slot, reasons = record["rejected"], record["reasons"]
+                if not (isinstance(slot, int) and 0 <= slot < users
+                        and all(isinstance(r, str) for r in reasons)):
+                    raise ValueError("bad rejection line")
+                rejected.setdefault(slot, []).append(list(reasons))
+                continue
+            slot = record["slot"]
+            session = _session_from_user(record["user"])
+            name = session.profile.user_name.strip().casefold()
+            valid = (
+                isinstance(slot, int) and 0 <= slot < users
+                and slot not in records and name not in names
+                and len(session.interactions) == interactions
+                and not validate_session(session)
+                and int(record["attempts"]) >= 1
+                and isinstance(record["failure_reasons"], dict))
+        except Exception:
+            valid = False
+        if not valid:
+            discarded += 1
+            continue
+        names.add(name)
+        records[slot] = record
+    for slot in records:
+        rejected.pop(slot, None)
+    return records, rejected, resumes, discarded
+
+
+def _write_checkpoint(
+    path: str, records: Dict[int, Dict[str, Any]],
+    rejected: Dict[int, List[List[str]]], resumes: int,
+) -> None:
+    """Rewrite the checkpoint with only its valid lines, atomically, so
+    a discarded (cut-short) line cannot run into the next append."""
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        for slot in sorted(records):
+            fh.write(_checkpoint_line(records[slot]))
+        for slot in sorted(rejected):
+            for reasons in rejected[slot]:
+                fh.write(_checkpoint_line(
+                    {"rejected": slot, "reasons": reasons}))
+        for _ in range(resumes):
+            fh.write(_checkpoint_line({"resumed": True}))
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp, path)
+
+
+def _checkpoint_line(record: Dict[str, Any]) -> str:
+    return json.dumps(
+        record, sort_keys=True, separators=(",", ":"),
+        ensure_ascii=False) + "\n"
+
+
 def generate_sessions(
     make_session: Callable[[int, int], SyntheticSession],
     users: int,
@@ -426,6 +549,8 @@ def generate_sessions(
     max_attempts: int = 6,
     workers: int = 4,
     progress: Optional[Callable[[str], None]] = None,
+    checkpoint_path: Optional[str] = None,
+    model_calls: Optional[Callable[[], int]] = None,
 ) -> Tuple[List[SyntheticSession], Dict[str, Any]]:
     """Generate ``users`` valid sessions with distinct user names.
 
@@ -433,16 +558,58 @@ def generate_sessions(
     (``SyntheticDataGenerator.generate_session``). A candidate that
     raises, fails ``validate_session`` or repeats an accepted user name
     is discarded and regenerated with a new seed index, up to
-    ``max_attempts`` per user slot.
+    ``max_attempts`` per user slot (per run: a resumed run gets a
+    fresh allowance, with seed indexes continuing where they stopped).
+
+    With ``checkpoint_path``, every accepted session is appended to
+    that file (one line, flushed) as soon as it passes validation, and
+    users already in the file are not generated again. The caller
+    removes the file once the dataset is written.
+
+    ``progress`` receives one line per finished attempt: ``user k/N
+    ok|retry|fail`` with the elapsed time and ``model_calls()`` so far.
 
     Returns:
-        ``(sessions, generation_report)``.
+        ``(sessions, generation_report)``. The report counts the
+        attempts of the accepted users across every run, and
+        ``resumes``: how many times generation continued from a
+        checkpoint.
     """
     say = progress or (lambda message: None)
-    accepted: Dict[int, SyntheticSession] = {}
-    names: Dict[str, int] = {}
-    reasons: Dict[str, int] = {}
-    attempts = failures = 0
+    started = time.monotonic()
+    records: Dict[int, Dict[str, Any]] = {}
+    rejected: Dict[int, List[List[str]]] = {}
+    resumes = 0
+    if checkpoint_path:
+        existed = os.path.exists(checkpoint_path)
+        records, rejected, resumes, discarded = read_checkpoint(
+            checkpoint_path, users, interactions)
+        if existed:
+            resumes += 1
+            _write_checkpoint(checkpoint_path, records, rejected, resumes)
+            say(f"resume {resumes}: {len(records)}/{users} users in "
+                f"{checkpoint_path}, {discarded} line(s) discarded")
+    accepted: Dict[int, SyntheticSession] = {
+        slot: _session_from_user(record["user"])
+        for slot, record in records.items()}
+    names = {
+        s.profile.user_name.strip().casefold() for s in accepted.values()}
+    # Rejections of a slot that is not accepted yet, by reason, and
+    # how many candidates earlier runs already discarded for it.
+    slot_reasons: Dict[int, Dict[str, int]] = {}
+    earlier: Dict[int, int] = {}
+    for slot, rejections in rejected.items():
+        earlier[slot] = len(rejections)
+        for reasons in rejections:
+            for reason in reasons:
+                counts = slot_reasons.setdefault(slot, {})
+                counts[reason] = counts.get(reason, 0) + 1
+
+    def _save(record: Dict[str, Any]) -> None:
+        if checkpoint is not None:
+            checkpoint.write(_checkpoint_line(record))
+            checkpoint.flush()
+            os.fsync(checkpoint.fileno())
 
     def _attempt(slot: int, attempt: int):
         # A different seed index per retry nudges the profile prompt.
@@ -452,44 +619,132 @@ def generate_sessions(
         except Exception as e:  # generation / JSON / schema failure
             return slot, attempt, None, f"generation error: {type(e).__name__}"
 
-    pending = [(slot, 0) for slot in range(users)]
-    while pending:
-        with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
-            done = [f.result() for f in as_completed(
-                [pool.submit(_attempt, s, a) for s, a in pending])]
-        pending = []
-        for slot, attempt, session, error in sorted(
-                done, key=lambda d: d[0]):
-            attempts += 1
-            problems = [error] if error else validate_session(session)
-            if not problems:
-                name = session.profile.user_name.strip().casefold()
-                if name in names:
-                    problems = ["duplicate user name"]
-            if not problems:
-                names[name] = slot
-                accepted[slot] = session
-                say(f"user {slot}: ok ({session.profile.user_name}, "
-                    f"attempt {attempt + 1})")
-                continue
-            failures += 1
-            for problem in problems:
-                reason = re.sub(r"^interaction \d+: ", "", problem)
-                reasons[reason] = reasons.get(reason, 0) + 1
-            say(f"user {slot}: attempt {attempt + 1} rejected "
-                f"({problems[0]})")
-            if attempt + 1 >= max_attempts:
-                raise DatasetError(
-                    f"user {slot}: no valid session after {max_attempts} "
-                    f"attempts (last: {problems[0]})")
-            pending.append((slot, attempt + 1))
+    def _status(slot: int, word: str, detail: str) -> None:
+        calls = model_calls() if model_calls else 0
+        say(f"user {slot + 1}/{users} {word} ({detail}) "
+            f"done={len(accepted)}/{users} "
+            f"elapsed={time.monotonic() - started:.0f}s calls={calls}")
 
+    pool = ThreadPoolExecutor(max_workers=max(1, workers))
+    checkpoint = (
+        open(checkpoint_path, "a", encoding="utf-8")
+        if checkpoint_path else None)
+    try:
+        waiting = {
+            pool.submit(_attempt, slot, earlier.get(slot, 0))
+            for slot in range(users) if slot not in accepted}
+        while waiting:
+            finished, waiting = wait(waiting, return_when=FIRST_COMPLETED)
+            # Keep every candidate that did finish, even when another
+            # one was interrupted.
+            results, interrupted = [], None
+            for future in finished:
+                try:
+                    results.append(future.result())
+                except BaseException as e:
+                    interrupted = e
+            for slot, attempt, session, error in sorted(
+                    results, key=lambda d: d[0]):
+                problems = [error] if error else validate_session(session)
+                if not problems:
+                    name = session.profile.user_name.strip().casefold()
+                    if name in names:
+                        problems = ["duplicate user name"]
+                if not problems:
+                    names.add(name)
+                    accepted[slot] = session
+                    records[slot] = {
+                        "slot": slot,
+                        "attempts": attempt + 1,
+                        "failure_reasons": dict(sorted(
+                            slot_reasons.pop(slot, {}).items())),
+                        "user": session_to_user(
+                            user_key_for(slot, session.profile.user_name),
+                            session),
+                    }
+                    _save(records[slot])
+                    _status(slot, "ok", f"{session.profile.user_name}, "
+                            f"attempt {attempt + 1}")
+                    continue
+                reasons = slot_reasons.setdefault(slot, {})
+                cleaned = [
+                    re.sub(r"^interaction \d+: ", "", p) for p in problems]
+                for reason in cleaned:
+                    reasons[reason] = reasons.get(reason, 0) + 1
+                _save({"rejected": slot, "reasons": cleaned})
+                if attempt + 1 - earlier.get(slot, 0) >= max_attempts:
+                    _status(slot, "fail", f"attempt {attempt + 1}: "
+                            f"{problems[0]}")
+                    raise DatasetError(
+                        f"user {slot}: no valid session after {max_attempts} "
+                        f"attempts (last: {problems[0]})")
+                _status(slot, "retry", f"attempt {attempt + 1}: "
+                        f"{problems[0]}")
+                waiting.add(pool.submit(_attempt, slot, attempt + 1))
+            if interrupted is not None:
+                raise interrupted
+    finally:
+        # Do not wait for candidates still being generated when the
+        # run is interrupted or a user has run out of attempts.
+        pool.shutdown(wait=False, cancel_futures=True)
+        if checkpoint is not None:
+            checkpoint.close()
+
+    reasons_total: Dict[str, int] = {}
+    for record in records.values():
+        for reason, count in record["failure_reasons"].items():
+            reasons_total[reason] = reasons_total.get(reason, 0) + count
+    attempts = sum(r["attempts"] for r in records.values())
     report = {
         "attempts": attempts,
-        "failures": failures,
-        "failure_reasons": dict(sorted(reasons.items())),
+        "failures": attempts - len(records),
+        "failure_reasons": dict(sorted(reasons_total.items())),
+        "resumes": resumes,
     }
     return [accepted[slot] for slot in range(users)], report
+
+
+def generate_dataset_file(
+    make_session: Callable[[int, int], SyntheticSession],
+    out: str,
+    *,
+    users: int,
+    interactions: int,
+    name: str,
+    generator_model: Optional[str],
+    dev: int,
+    test: int,
+    max_attempts: int = 6,
+    workers: int = 4,
+    progress: Optional[Callable[[str], None]] = None,
+    model_calls: Optional[Callable[[], int]] = None,
+    created_at: Optional[str] = None,
+    cerebrum_commit: Optional[str] = None,
+) -> Tuple[Dict[str, Any], int, List[str]]:
+    """Generate a dataset file at ``out``, resuming from its checkpoint
+    (``checkpoint_path_for(out)``) when one exists.
+
+    The file is assembled only once every user is present; the
+    checkpoint is removed after the written file has been reloaded
+    through the verifying loader.
+
+    Returns:
+        ``(dataset object, file size in bytes, validation problems)``.
+    """
+    checkpoint = checkpoint_path_for(out)
+    sessions, report = generate_sessions(
+        make_session, users, interactions, max_attempts=max_attempts,
+        workers=workers, progress=progress, checkpoint_path=checkpoint,
+        model_calls=model_calls)
+    data = build_dataset(
+        sessions, name=name, generator_model=generator_model,
+        interactions=interactions, dev=dev, test=test, generation=report,
+        created_at=created_at, cerebrum_commit=cerebrum_commit)
+    size = write_dataset(data, out)
+    problems = BenchmarkDataset.load(out).problems()
+    if os.path.exists(checkpoint):
+        os.remove(checkpoint)
+    return data, size, problems
 
 
 def write_dataset(data: Dict[str, Any], path: str) -> int:
@@ -514,33 +769,47 @@ def _cmd_generate(args: argparse.Namespace) -> int:
         print("error: --dev + --test exceeds --users", file=sys.stderr)
         return 2
 
+    import benchmarks.shared_memory.synth as synth
+
     generator = SyntheticDataGenerator(
         llms=_parse_model_arg(args.generator_model), run_id="dataset")
     if args.kernel_url:
         generator.kernel_url = args.kernel_url
-    try:
-        sessions, report = generate_sessions(
-            generator.generate_session, args.users, args.interactions,
-            max_attempts=args.max_attempts, workers=args.workers,
-            progress=lambda m: print(m, flush=True))
-    except DatasetError as e:
-        print(f"error: {e}", file=sys.stderr)
-        return 1
+
+    # Count the generator's model calls for the progress lines.
+    calls = [0]
+    calls_lock = threading.Lock()
+
+    def _counted(func):
+        def wrapper(*a, **kw):
+            with calls_lock:
+                calls[0] += 1
+            return func(*a, **kw)
+        return wrapper
+
+    synth.llm_chat = _counted(synth.llm_chat)
+    synth.llm_chat_with_json_output = _counted(
+        synth.llm_chat_with_json_output)
 
     name = args.name or os.path.splitext(os.path.basename(args.out))[0]
-    data = build_dataset(
-        sessions, name=name, generator_model=args.generator_model,
-        interactions=args.interactions, dev=dev, test=test,
-        generation=report, cerebrum_commit=_cerebrum_commit())
-    size = write_dataset(data, args.out)
-    # Reload through the verifying loader before reporting success.
-    problems = BenchmarkDataset.load(args.out).problems()
+    try:
+        data, size, problems = generate_dataset_file(
+            generator.generate_session, args.out,
+            users=args.users, interactions=args.interactions, name=name,
+            generator_model=args.generator_model, dev=dev, test=test,
+            max_attempts=args.max_attempts, workers=args.workers,
+            progress=lambda m: print(m, flush=True),
+            model_calls=lambda: calls[0],
+            cerebrum_commit=_cerebrum_commit())
+    except DatasetError as e:
+        print(f"error: {e}", file=sys.stderr, flush=True)
+        return 1
     print(json.dumps({
         "out": args.out, "bytes": size, "sha256": data["sha256"],
-        "generation": report, "validation": data["validation"],
+        "generation": data["generation"], "validation": data["validation"],
         "splits": {k: len(v) for k, v in data["splits"].items()},
-        "problems": problems,
-    }, indent=2))
+        "problems": problems, "model_calls_this_run": calls[0],
+    }, indent=2), flush=True)
     return 1 if problems else 0
 
 
