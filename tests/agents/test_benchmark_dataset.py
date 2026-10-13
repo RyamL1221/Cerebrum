@@ -235,6 +235,13 @@ def test_interrupted_generation_resumes_to_the_same_file(tmp_path):
         and "calls=" in m for m in ok)
 
 
+def test_generation_creates_the_output_directory(tmp_path):
+    out = str(tmp_path / "datasets" / "d.json")
+    _, size, problems = ds.generate_dataset_file(
+        _recording([]), out, **FILE_KW)
+    assert size > 0 and problems == []
+
+
 def test_corrupt_last_checkpoint_line_is_regenerated(tmp_path):
     out = str(tmp_path / "d.json")
     partial = ds.checkpoint_path_for(out)

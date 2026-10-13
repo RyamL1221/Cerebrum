@@ -581,6 +581,8 @@ def generate_sessions(
     rejected: Dict[int, List[List[str]]] = {}
     resumes = 0
     if checkpoint_path:
+        os.makedirs(
+            os.path.dirname(os.path.abspath(checkpoint_path)), exist_ok=True)
         existed = os.path.exists(checkpoint_path)
         records, rejected, resumes, discarded = read_checkpoint(
             checkpoint_path, users, interactions)
