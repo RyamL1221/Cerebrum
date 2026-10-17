@@ -72,7 +72,7 @@ def test_mem0_default_scopes_user_id_with_method_suffix():
 
     captured_trial = {}
 
-    def capturing_run_trial(self, scoped_trial):
+    def capturing_run_trial(self, scoped_trial, trial_id=None, run_id=None):
         captured_trial["user_id"] = scoped_trial.user_id
         result = MagicMock()
         result.method = "kernel_shared"  # Will be overwritten
@@ -130,7 +130,15 @@ def test_mem0_default_passes_assistant_llms():
 
 
 def test_mem0_default_full_pipeline_writes_private_memories():
-    """End-to-end: mem0_default pipeline writes memories with sharing_policy='private'."""
+    """End-to-end: mem0_default pipeline writes memories with sharing_policy='private'.
+
+    The agents import the memory and LLM APIs into their own modules, so
+    those names are patched where the agents look them up. (The earlier
+    version patched only ``cerebrum.memory.apis``; the agents' real calls
+    went to a live kernel on port 8000 and created the
+    ``test_user_abc__mem0_default`` collection, while ``create_calls``
+    stayed empty and the loop below asserted nothing.)
+    """
     trial_data = _make_trial_data()
     method_user_id = f"{trial_data.user_id}__mem0_default"
 
@@ -140,33 +148,57 @@ def test_mem0_default_full_pipeline_writes_private_memories():
         create_calls.append({"agent_name": agent_name, "content": content, "metadata": metadata})
         return {"response": {"memory_id": f"mem_{len(create_calls)}", "success": True}}
 
-    def mock_search_memories(agent_name, query, k=5, base_url=None, *, user_id=None, sharing_policy=None):
+    def mock_update_memory(*args, **kwargs):
+        raise AssertionError("no stored memory exists, so nothing is updated")
+
+    def mock_search_memories(*args, **kwargs):
         return {"response": {"search_results": []}}
 
-    def mock_llm_chat(agent_name, messages, base_url=None, llms=None, user_id=None):
+    def mock_llm_chat(*args, **kwargs):
         return {"response": {"response_message": "mocked response"}}
 
-    def mock_llm_chat_json(agent_name, messages, base_url=None, llms=None, user_id=None):
-        return {"response": {"response_message": "{}"}}
+    profile_json = (
+        '{"user_name": "Test User", "preferred_tools": ["VS Code"], '
+        '"preferred_language": "Python", "response_style": "concise"}'
+    )
+    task_json = (
+        '{"current_project": "Test Project", "active_experiment": "x", '
+        '"goals": ["Ship"], "blockers": [], "next_steps": ["Deploy"]}'
+    )
 
-    with patch("benchmarks.shared_memory.pipeline.create_memory", side_effect=mock_create_memory), \
-         patch("benchmarks.shared_memory.pipeline.search_memories", side_effect=mock_search_memories), \
-         patch("cerebrum.example.agents.assistant_agent.agent.llm_chat", side_effect=mock_llm_chat), \
-         patch("cerebrum.example.agents.profile_agent.agent.llm_chat_with_json_output", side_effect=mock_llm_chat_json), \
-         patch("cerebrum.example.agents.task_agent.agent.llm_chat_with_json_output", side_effect=mock_llm_chat_json), \
+    def mock_profile_json(*args, **kwargs):
+        return {"response": {"response_message": profile_json}}
+
+    def mock_task_json(*args, **kwargs):
+        return {"response": {"response_message": task_json}}
+
+    agents = "cerebrum.example.agents"
+    with patch("benchmarks.shared_memory.pipeline.search_memories", side_effect=mock_search_memories), \
+         patch("cerebrum.utils.communication.send_request", side_effect=mock_search_memories), \
          patch("cerebrum.memory.apis.create_memory", side_effect=mock_create_memory), \
-         patch("cerebrum.memory.apis.search_memories", side_effect=mock_search_memories):
+         patch(f"{agents}.assistant_agent.agent.llm_chat", side_effect=mock_llm_chat), \
+         patch(f"{agents}.profile_agent.agent.llm_chat_with_json_output", side_effect=mock_profile_json), \
+         patch(f"{agents}.task_agent.agent.llm_chat_with_json_output", side_effect=mock_task_json), \
+         patch(f"{agents}.profile_agent.agent.create_memory", side_effect=mock_create_memory), \
+         patch(f"{agents}.task_agent.agent.create_memory", side_effect=mock_create_memory), \
+         patch(f"{agents}.profile_agent.agent.update_memory", side_effect=mock_update_memory), \
+         patch(f"{agents}.task_agent.agent.update_memory", side_effect=mock_update_memory), \
+         patch(f"{agents}.profile_agent.agent.search_memories_raw", side_effect=mock_search_memories), \
+         patch(f"{agents}.task_agent.agent.search_memories_raw", side_effect=mock_search_memories):
         pipeline = MethodPipeline(method="mem0_default", assistant_llms=[{"name": "gpt-4o", "backend": "azure"}])
         result = pipeline.run_trial(trial_data)
 
     assert result.method == "mem0_default"
+    assert result.scoped_user_id == method_user_id
 
-    # All memories should be private since share_memory=False
+    # One profile and one task_context write, both private.
+    types = sorted(c["metadata"]["memory_type"] for c in create_calls)
+    assert types == ["profile", "task_context"], create_calls
     for c in create_calls:
-        if c["metadata"]:
-            assert c["metadata"]["sharing_policy"] == "private", (
-                f"Expected sharing_policy='private', got '{c['metadata']['sharing_policy']}'"
-            )
+        assert c["metadata"]["sharing_policy"] == "private", (
+            f"Expected sharing_policy='private', got '{c['metadata']['sharing_policy']}'"
+        )
+        assert c["metadata"]["user_id"] == method_user_id
 
 
 # ---------------------------------------------------------------------------

@@ -28,6 +28,22 @@ from typing import Dict, List, Optional, Set
 from hypothesis import given, settings, assume, HealthCheck
 from hypothesis import strategies as st
 
+import pytest
+
+# Every test in this module demonstrates the race on a simulated
+# unfixed kernel, so each one is expected to fail. strict=True turns an
+# unexpected pass into a failure.
+pytestmark = pytest.mark.xfail(
+    strict=True,
+    reason=(
+    "Bug-demonstration test: models the PRE-barrier kernel and must "
+    "fail. The fix is the AIOS MemoryWriteBarrier "
+    "(aios/memory/write_barrier.py, .kiro/specs/"
+    "kernel-memory-write-barrier); the fixed behavior is covered by "
+    "test_write_barrier_bug_condition_fixed.py."
+    ),
+)
+
 
 # ---------------------------------------------------------------------------
 # Mem0 Fake with Configurable Indexing Latency

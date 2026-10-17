@@ -127,7 +127,7 @@ def test_kernel_shared_via_run_trial_calls_agent_pipeline():
 
     original_run = AgentPipeline.run_trial
 
-    def tracking_run(self, td):
+    def tracking_run(self, td, trial_id=None, run_id=None):
         agent_pipeline_run_calls.append(td.user_id)
         return mock_pipeline_result
 
@@ -253,7 +253,7 @@ def test_kernel_shared_method_user_id_scoping():
     scoped_user_ids = []
     mock_pipeline_result = _make_pipeline_result()
 
-    def tracking_run(self, td):
+    def tracking_run(self, td, trial_id=None, run_id=None):
         scoped_user_ids.append(td.user_id)
         return mock_pipeline_result
 

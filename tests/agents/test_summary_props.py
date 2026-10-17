@@ -8,7 +8,7 @@ import math
 import sys
 sys.path.insert(0, ".")
 
-from hypothesis import given, settings
+from hypothesis import given, settings, example
 from hypothesis.strategies import (
     composite,
     floats,
@@ -111,6 +111,12 @@ class TestComparativeSummaryDeltaArithmetic:
     """**Validates: Requirements 9.3**"""
 
     @given(pair=method_summary_pair())
+    # Falsifying example hypothesis found (2026-10-17): "ke" is a prefix of
+    # "kernel_shared", and the row lookup used startswith, so it parsed
+    # the kernel_shared row. Kept so the case is checked on every run.
+    @example(pair={
+        "ks": (0.0, 0.0, 0.0), "bl": (1.0, 0.0, 0.0), "baseline_name": "ke",
+    })
     @settings(max_examples=100)
     def test_delta_equals_arithmetic_difference(self, pair):
         """For any two method summaries, the delta values printed in the
@@ -155,10 +161,13 @@ class TestComparativeSummaryDeltaArithmetic:
 
         output = captured.getvalue()
 
-        # Find the baseline row in the output (line starting with baseline_name)
+        # Find the baseline row in the output: the line whose first column
+        # IS baseline_name (a prefix match would also hit e.g. the
+        # kernel_shared row for baseline_name="ke").
         baseline_row = None
         for line in output.splitlines():
-            if line.strip().startswith(baseline_name):
+            cols = line.split()
+            if cols and cols[0] == baseline_name:
                 baseline_row = line.strip()
                 break
 
@@ -249,7 +258,8 @@ class TestComparativeSummaryDeltaArithmetic:
         # Find the kernel_shared row
         ks_row = None
         for line in output.splitlines():
-            if line.strip().startswith("kernel_shared"):
+            cols = line.split()
+            if cols and cols[0] == "kernel_shared":
                 ks_row = line.strip()
                 break
 

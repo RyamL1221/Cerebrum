@@ -31,6 +31,23 @@ from benchmarks.shared_memory.models import (
 from benchmarks.shared_memory.pipeline import PipelineResult
 
 
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _no_kernel_reward_post():
+    """Stub the POST /memory/report_reward the orchestrator sends after
+    each judged trial. These tests check trial-data plumbing; without the
+    stub every trial posted its reward to a live kernel on port 8000."""
+    ok = MagicMock(status_code=200)
+    ok.json.return_value = {"success": True, "error": None}
+    with patch(
+        "benchmarks.shared_memory.run_evaluation.requests.post",
+        return_value=ok,
+    ) as post:
+        yield post
+
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -155,7 +172,9 @@ class TestUnifiedTrialDataAcrossMethods:
 
         def make_mock_run_trial(method_name: str):
             """Return a mock run_trial that records the trial_data argument."""
-            def mock_run_trial(trial_data: SyntheticTrialData) -> PipelineResult:
+            def mock_run_trial(
+                trial_data: SyntheticTrialData, trial_id=None, run_id=None,
+            ) -> PipelineResult:
                 calls_by_method[method_name].append(trial_data)
                 result = _make_pipeline_result()
                 result.method = method_name
@@ -289,7 +308,9 @@ class TestUnifiedTrialDataAcrossMethods:
 
         def tracking_init(self, method: str, top_k: int = 3, assistant_llms=None):
             original_init(self, method=method, top_k=top_k, assistant_llms=assistant_llms)
-            self.run_trial = lambda td: _make_pipeline_result()
+            self.run_trial = (
+                lambda td, trial_id=None, run_id=None: _make_pipeline_result()
+            )
 
         with patch.object(
             pipeline_module.MethodPipeline, "__init__", tracking_init
@@ -368,7 +389,9 @@ class TestUnifiedTrialDataAcrossMethods:
 
         def tracking_init(self, method: str, top_k: int = 3, assistant_llms=None):
             original_init(self, method=method, top_k=top_k, assistant_llms=assistant_llms)
-            self.run_trial = lambda td: _make_pipeline_result()
+            self.run_trial = (
+                lambda td, trial_id=None, run_id=None: _make_pipeline_result()
+            )
 
         with patch.object(
             pipeline_module.MethodPipeline, "__init__", tracking_init
@@ -455,7 +478,9 @@ class TestUnifiedTrialDataAcrossMethods:
 
         def tracking_init(self, method: str, top_k: int = 3, assistant_llms=None):
             original_init(self, method=method, top_k=top_k, assistant_llms=assistant_llms)
-            self.run_trial = lambda td: _make_pipeline_result()
+            self.run_trial = (
+                lambda td, trial_id=None, run_id=None: _make_pipeline_result()
+            )
 
         with patch.object(
             pipeline_module.MethodPipeline, "__init__", tracking_init

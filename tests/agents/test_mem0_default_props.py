@@ -121,7 +121,7 @@ class TestMem0DefaultDelegation:
         method_user_id = f"{trial_data.user_id}__mem0_default"
         captured_trial = {}
 
-        def capturing_run_trial(self, scoped_trial):
+        def capturing_run_trial(self, scoped_trial, trial_id=None, run_id=None):
             captured_trial["user_id"] = scoped_trial.user_id
             result = MagicMock()
             result.method = "mem0_default"

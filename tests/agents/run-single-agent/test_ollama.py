@@ -24,6 +24,14 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
+import pytest
+
+
+# Needs the public agent hub (app.aios.foundation) and a running
+# kernel; opt in with CEREBRUM_ONLINE_TESTS=1 (and
+# CEREBRUM_LIVE_KERNEL_TESTS=1). See tests/conftest.py.
+@pytest.mark.online
+@pytest.mark.live_kernel
 class TestAgentsWithOllama(unittest.TestCase):
     """Test all available agents using ollama/qwen2.5:7b as the LLM."""
     

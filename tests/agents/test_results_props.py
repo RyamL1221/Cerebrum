@@ -17,13 +17,34 @@ from hypothesis.strategies import (
     composite,
 )
 
-from benchmarks.shared_memory.results import ResultsWriter
-from benchmarks.shared_memory.models import TrialResult, MemoryCounts
+from benchmarks.shared_memory.results import (
+    ResultsWriter,
+    effective_memory_counts,
+)
+from benchmarks.shared_memory.models import (
+    MemoryCounts,
+    RetrievalLog,
+    RetrievalLogEntry,
+    TrialResult,
+)
 
 
 @composite
 def trial_result_strategy(draw):
-    """Generate a non-failed TrialResult with random scores, latency, and memory counts."""
+    """Generate a non-failed TrialResult with random scores, latency, and memory counts.
+
+    The summary's memory metrics come from ``effective_memory_counts``
+    (the retrieval log here), not the per-trial ``memory_counts``, so
+    the strategy draws a retrieval log of private and shared entries.
+    """
+    n_private = draw(integers(min_value=0, max_value=10))
+    n_shared = draw(integers(min_value=0, max_value=10))
+    entries = (
+        [RetrievalLogEntry(owner_agent="assistant_agent",
+                           memory_type="conversation")] * n_private
+        + [RetrievalLogEntry(owner_agent="profile_agent",
+                             memory_type="profile")] * n_shared
+    )
     return TrialResult(
         trial_index=draw(integers(min_value=0, max_value=100)),
         condition=draw(just("phase1")),
@@ -35,6 +56,9 @@ def trial_result_strategy(draw):
             total=draw(integers(min_value=0, max_value=100)),
             shared=draw(integers(min_value=0, max_value=100)),
             private=draw(integers(min_value=0, max_value=100)),
+        ),
+        retrieval_log=RetrievalLog(
+            shared_memory_count=n_shared, retrieved_memories=entries,
         ),
         failed=draw(just(False)),
     )
@@ -57,14 +81,16 @@ class TestSummaryStatisticsMatchArithmetic:
         writer = ResultsWriter(output_dir="/tmp/test_output")
         summary = writer.compute_summary_statistics(trials)
 
-        # Extract raw values from trials (mirroring what compute_summary_statistics does)
+        # Extract raw values from trials (mirroring what
+        # compute_summary_statistics does: memory metrics come from
+        # effective_memory_counts, the reconciled source)
         profile_vals = [float(t.profile_usage_score) for t in trials]
         task_vals = [float(t.task_usage_score) for t in trials]
         integration_vals = [float(t.integration_score) for t in trials]
         latency_vals = [t.latency_seconds for t in trials]
-        mem_total_vals = [float(t.memory_counts.total) for t in trials]
-        mem_shared_vals = [float(t.memory_counts.shared) for t in trials]
-        mem_private_vals = [float(t.memory_counts.private) for t in trials]
+        mem_total_vals = [float(effective_memory_counts(t).total) for t in trials]
+        mem_shared_vals = [float(effective_memory_counts(t).shared) for t in trials]
+        mem_private_vals = [float(effective_memory_counts(t).private) for t in trials]
 
         metrics = [
             ("profile_usage", profile_vals, summary.profile_usage),
@@ -100,9 +126,9 @@ class TestSummaryStatisticsMatchArithmetic:
             "task_usage": float(t.task_usage_score),
             "integration": float(t.integration_score),
             "latency": t.latency_seconds,
-            "memory_total": float(t.memory_counts.total),
-            "memory_shared": float(t.memory_counts.shared),
-            "memory_private": float(t.memory_counts.private),
+            "memory_total": float(effective_memory_counts(t).total),
+            "memory_shared": float(effective_memory_counts(t).shared),
+            "memory_private": float(effective_memory_counts(t).private),
         }
 
         for name, stats in [

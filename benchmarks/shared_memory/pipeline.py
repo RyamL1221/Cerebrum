@@ -584,7 +584,10 @@ class MethodPipeline:
         elif self.method == "vanilla_rag":
             return self._run_vanilla_rag(trial_data, method_user_id)
         elif self.method == "mem0_default":
-            return self._run_mem0_default(trial_data, method_user_id)
+            return self._run_mem0_default(
+                trial_data, method_user_id, trial_id=trial_id,
+                run_id=run_id,
+            )
         else:
             raise ValueError(
                 f"Unknown method: {self.method!r}. Valid methods are: "
@@ -809,7 +812,8 @@ class MethodPipeline:
         )
 
     def _run_mem0_default(
-        self, trial_data: SyntheticTrialData, method_user_id: str
+        self, trial_data: SyntheticTrialData, method_user_id: str,
+        trial_id: str | None = None, run_id: str | None = None,
     ) -> PipelineResult:
         """Private-memory baseline using the same 3-agent pipeline.
 
@@ -824,14 +828,23 @@ class MethodPipeline:
         Args:
             trial_data: Original trial data.
             method_user_id: Method-scoped user ID (e.g. ``alice__mem0_default``).
+            trial_id: Per-trial identifier, threaded to the agents exactly
+                as for kernel_shared so the kernel's episode events carry
+                it.
+            run_id: Per-run identifier (harness ``--run-id``), threaded
+                the same way.
 
         Returns:
             PipelineResult from AgentPipeline with method set to
-            ``"mem0_default"``.
+            ``"mem0_default"``. ``retrieved_context_count`` stays None,
+            as for every kernel tier (it counts external-baseline
+            context chunks; injection is in ``retrieval_log``).
         """
         scoped_trial = trial_data.model_copy(update={"user_id": method_user_id})
         pipeline = AgentPipeline(share_memory=False, assistant_llms=self.assistant_llms)
-        result = pipeline.run_trial(scoped_trial)
+        result = pipeline.run_trial(
+            scoped_trial, trial_id=trial_id, run_id=run_id
+        )
         result.method = "mem0_default"
         result.scoped_user_id = method_user_id
         return result

@@ -1,19 +1,25 @@
-"""Unit tests for the mem0_default pipeline path isolation.
+"""Unit tests for the mem0_default pipeline path.
 
-Verifies that:
-- No kernel memory calls (create_memory, search_memories) are made
-- add is called before search (call order matters)
-- Mem0 exception sets retrieved_context_count=0 without failing the trial
-
-Validates: Requirements 5.5, 5.6, 5.8
+Since Cerebrum ``6255bee`` mem0_default is the private-memory baseline:
+it runs the same three-agent ``AgentPipeline`` as kernel_shared with
+``share_memory=False`` (agents write ``sharing_policy="private"``), and
+does not construct a ``mem0.Memory`` client. These tests cover that
+path. No test here sends a request to the kernel: ``AgentPipeline``
+is mocked, or the HTTP transport is patched to fail.
 """
 
 import sys
 sys.path.insert(0, ".")
 
-from unittest.mock import patch, MagicMock, call
+from unittest.mock import patch
 
-from benchmarks.shared_memory.pipeline import MethodPipeline
+import requests
+
+from benchmarks.shared_memory.pipeline import (
+    AgentPipeline,
+    MethodPipeline,
+    PipelineResult,
+)
 from benchmarks.shared_memory.models import (
     SyntheticProfile,
     SyntheticTaskContext,
@@ -42,236 +48,129 @@ def _make_trial_data():
     )
 
 
-def _mock_assistant_result():
-    return {"agent_name": "assistant_agent", "result": "mocked response", "rounds": 1}
-
-
-def test_no_create_memory_calls():
-    """mem0_default must not call AIOS kernel create_memory."""
-    pipeline = MethodPipeline(method="mem0_default")
-    trial_data = _make_trial_data()
-
-    mock_memory = MagicMock()
-    mock_memory.add.return_value = None
-    mock_memory.search.return_value = []
-
-    with patch(
-        "benchmarks.shared_memory.pipeline.AssistantAgent.run",
-        return_value=_mock_assistant_result(),
-    ), patch(
-        "mem0.Memory", return_value=mock_memory
-    ), patch(
-        "cerebrum.memory.apis.create_memory"
-    ) as mock_create:
-        pipeline._run_mem0_default(trial_data, "eve_davis__mem0_default")
-
-    mock_create.assert_not_called()
-    print("PASSED: AIOS create_memory is never called in mem0_default")
-
-
-def test_no_search_memories_calls():
-    """mem0_default must not call AIOS kernel search_memories."""
-    pipeline = MethodPipeline(method="mem0_default")
-    trial_data = _make_trial_data()
-
-    mock_memory = MagicMock()
-    mock_memory.add.return_value = None
-    mock_memory.search.return_value = []
-
-    with patch(
-        "benchmarks.shared_memory.pipeline.AssistantAgent.run",
-        return_value=_mock_assistant_result(),
-    ), patch(
-        "mem0.Memory", return_value=mock_memory
-    ), patch(
-        "cerebrum.memory.apis.search_memories"
-    ) as mock_search:
-        pipeline._run_mem0_default(trial_data, "eve_davis__mem0_default")
-
-    mock_search.assert_not_called()
-    print("PASSED: AIOS search_memories is never called in mem0_default")
-
-
-def test_add_called_before_search():
-    """mem0_default must call memory.add before memory.search (call order matters)."""
-    pipeline = MethodPipeline(method="mem0_default")
-    trial_data = _make_trial_data()
-
-    call_order = []
-
-    mock_memory = MagicMock()
-
-    def tracking_add(text, user_id):
-        call_order.append("add")
-        return None
-
-    def tracking_search(query, user_id):
-        call_order.append("search")
-        return []
-
-    mock_memory.add.side_effect = tracking_add
-    mock_memory.search.side_effect = tracking_search
-
-    with patch(
-        "benchmarks.shared_memory.pipeline.AssistantAgent.run",
-        return_value=_mock_assistant_result(),
-    ), patch("mem0.Memory", return_value=mock_memory):
-        pipeline._run_mem0_default(trial_data, "eve_davis__mem0_default")
-
-    # add must be called at least once before search
-    assert "add" in call_order, "memory.add was never called"
-    assert "search" in call_order, "memory.search was never called"
-
-    first_add_idx = call_order.index("add")
-    first_search_idx = call_order.index("search")
-    assert first_add_idx < first_search_idx, (
-        f"Expected add before search, but call order was: {call_order}"
+def _pipeline_result():
+    return PipelineResult(
+        profile_result={}, task_result={}, assistant_result={},
+        assistant_response="mocked response", latency_seconds=0.1,
     )
-    print(f"PASSED: add called before search (order: {call_order})")
 
 
-def test_add_called_twice_before_search():
-    """mem0_default calls add twice (profile + task) before calling search."""
+class _Recorder:
+    """Records AgentPipeline construction and run_trial calls.
+
+    ``init`` / ``run`` are plain functions (not bound methods) so they
+    bind to the AgentPipeline instance when patched onto the class.
+    """
+
+    def __init__(self):
+        self.share_memory = []
+        self.calls = []
+        rec = self
+
+        def init(pipeline_self, share_memory, assistant_llms=None):
+            rec.share_memory.append(share_memory)
+            pipeline_self.share_memory = share_memory
+            pipeline_self.assistant_llms = assistant_llms
+            pipeline_self._run_model = None
+
+        def run(pipeline_self, td, trial_id=None, run_id=None):
+            rec.calls.append(
+                {"user_id": td.user_id, "trial_id": trial_id,
+                 "run_id": run_id}
+            )
+            return _pipeline_result()
+
+        self.init = init
+        self.run = run
+
+
+def _run_with_recorder(method="mem0_default", trial_id="7", run_id="run-x"):
+    rec = _Recorder()
+    pipeline = MethodPipeline(method=method)
+    with patch.object(AgentPipeline, "__init__", rec.init), \
+            patch.object(AgentPipeline, "run_trial", rec.run):
+        result = pipeline.run_trial(
+            _make_trial_data(), trial_id=trial_id, run_id=run_id,
+        )
+    return rec, result
+
+
+def test_uses_private_agent_pipeline_once():
+    """mem0_default runs one AgentPipeline with share_memory=False."""
+    rec, _ = _run_with_recorder()
+    assert rec.share_memory == [False]
+    assert len(rec.calls) == 1
+
+
+def test_scopes_user_id_and_labels_result():
+    """The trial is scoped to ``{user}__mem0_default`` and labeled."""
+    rec, result = _run_with_recorder()
+    assert rec.calls[0]["user_id"] == "eve_davis__mem0_default"
+    assert result.method == "mem0_default"
+    assert result.scoped_user_id == "eve_davis__mem0_default"
+
+
+def test_threads_trial_id_and_run_id():
+    """trial_id and run_id reach AgentPipeline.run_trial, as for
+    kernel_shared, so the kernel's episode events carry them. (Before
+    the fix mem0_default dropped both.)"""
+    rec, _ = _run_with_recorder(trial_id="7", run_id="run-x")
+    assert rec.calls[0]["trial_id"] == "7"
+    assert rec.calls[0]["run_id"] == "run-x"
+
+
+def test_matches_kernel_shared_call_shape():
+    """mem0_default and kernel_shared differ only in share_memory and
+    the method suffix of the scoped user_id."""
+    rec_m, _ = _run_with_recorder("mem0_default")
+    rec_k, _ = _run_with_recorder("kernel_shared")
+    assert rec_k.share_memory == [True]
+
+    def base(calls):
+        return [{**c, "user_id": c["user_id"].split("__")[0]} for c in calls]
+
+    assert base(rec_m.calls) == base(rec_k.calls)
+
+
+def test_retrieved_context_count_not_set():
+    """retrieved_context_count counts external-baseline context chunks;
+    like every kernel tier, mem0_default leaves it None."""
+    _, result = _run_with_recorder()
+    assert result.retrieved_context_count is None
+
+
+def test_does_not_construct_mem0_client():
+    """The direct Mem0 client of the pre-6255bee baseline is gone."""
+    with patch("mem0.Memory") as mock_memory:
+        _run_with_recorder()
+    mock_memory.assert_not_called()
+
+
+def test_transport_failure_does_not_fail_trial():
+    """With the kernel unreachable, the agents catch the error, the
+    assistant still runs and a result is returned."""
     pipeline = MethodPipeline(method="mem0_default")
-    trial_data = _make_trial_data()
-
-    call_order = []
-
-    mock_memory = MagicMock()
-
-    def tracking_add(text, user_id):
-        call_order.append("add")
-        return None
-
-    def tracking_search(query, user_id):
-        call_order.append("search")
-        return []
-
-    mock_memory.add.side_effect = tracking_add
-    mock_memory.search.side_effect = tracking_search
-
-    with patch(
-        "benchmarks.shared_memory.pipeline.AssistantAgent.run",
-        return_value=_mock_assistant_result(),
-    ), patch("mem0.Memory", return_value=mock_memory):
-        pipeline._run_mem0_default(trial_data, "eve_davis__mem0_default")
-
-    add_count = call_order.count("add")
-    search_count = call_order.count("search")
-
-    assert add_count == 2, f"Expected 2 add calls (profile + task), got {add_count}"
-    assert search_count == 1, f"Expected 1 search call, got {search_count}"
-
-    # Both adds must come before search
-    add_indices = [i for i, c in enumerate(call_order) if c == "add"]
-    search_idx = call_order.index("search")
-    assert all(idx < search_idx for idx in add_indices), (
-        f"Not all add calls precede search. Order: {call_order}"
-    )
-    print(f"PASSED: add called twice before search (order: {call_order})")
-
-
-def test_add_exception_sets_retrieved_context_count_zero():
-    """When memory.add raises, retrieved_context_count must be 0."""
-    pipeline = MethodPipeline(method="mem0_default")
-    trial_data = _make_trial_data()
-
-    mock_memory = MagicMock()
-    mock_memory.add.side_effect = RuntimeError("Mem0 add failed")
-
-    with patch(
-        "benchmarks.shared_memory.pipeline.AssistantAgent.run",
-        return_value=_mock_assistant_result(),
-    ), patch("mem0.Memory", return_value=mock_memory):
-        result = pipeline._run_mem0_default(trial_data, "eve_davis__mem0_default")
-
-    assert result.retrieved_context_count == 0, (
-        f"Expected retrieved_context_count=0 after add exception, "
-        f"got {result.retrieved_context_count}"
-    )
-    print("PASSED: add exception sets retrieved_context_count=0")
-
-
-def test_search_exception_sets_retrieved_context_count_zero():
-    """When memory.search raises, retrieved_context_count must be 0."""
-    pipeline = MethodPipeline(method="mem0_default")
-    trial_data = _make_trial_data()
-
-    mock_memory = MagicMock()
-    mock_memory.add.return_value = None
-    mock_memory.search.side_effect = ConnectionError("Mem0 search failed")
-
-    with patch(
-        "benchmarks.shared_memory.pipeline.AssistantAgent.run",
-        return_value=_mock_assistant_result(),
-    ), patch("mem0.Memory", return_value=mock_memory):
-        result = pipeline._run_mem0_default(trial_data, "eve_davis__mem0_default")
-
-    assert result.retrieved_context_count == 0, (
-        f"Expected retrieved_context_count=0 after search exception, "
-        f"got {result.retrieved_context_count}"
-    )
-    print("PASSED: search exception sets retrieved_context_count=0")
-
-
-def test_exception_does_not_fail_trial():
-    """Mem0 exception must not cause the pipeline to raise — result is returned."""
-    pipeline = MethodPipeline(method="mem0_default")
-    trial_data = _make_trial_data()
-
-    mock_memory = MagicMock()
-    mock_memory.add.side_effect = ValueError("Mem0 add error")
-
-    with patch(
-        "benchmarks.shared_memory.pipeline.AssistantAgent.run",
-        return_value=_mock_assistant_result(),
-    ), patch("mem0.Memory", return_value=mock_memory):
-        # Must not raise — result must be returned
-        result = pipeline._run_mem0_default(trial_data, "eve_davis__mem0_default")
-
-    assert result is not None, "Expected a PipelineResult, got None"
-    assert result.method == "mem0_default", (
-        f"Expected method='mem0_default', got {result.method!r}"
-    )
-    assert result.assistant_response == "mocked response", (
-        "AssistantAgent.run should still be called after Mem0 exception"
-    )
-    print("PASSED: Mem0 exception does not fail the trial — result is returned")
-
-
-def test_exception_does_not_prevent_assistant_run():
-    """When Mem0 raises, AssistantAgent.run must still be called."""
-    pipeline = MethodPipeline(method="mem0_default")
-    trial_data = _make_trial_data()
-
-    mock_memory = MagicMock()
-    mock_memory.add.side_effect = TimeoutError("Mem0 timeout")
-
     assistant_calls = []
 
     def counting_run(self_agent, task_input):
         assistant_calls.append(task_input)
-        return _mock_assistant_result()
+        return {"agent_name": "assistant_agent", "result": "ok", "rounds": 1}
 
-    with patch(
-        "benchmarks.shared_memory.pipeline.AssistantAgent.run",
-        counting_run,
-    ), patch("mem0.Memory", return_value=mock_memory):
-        pipeline._run_mem0_default(trial_data, "eve_davis__mem0_default")
+    def refuse(*args, **kwargs):
+        raise requests.exceptions.ConnectionError("kernel unreachable")
 
-    assert len(assistant_calls) == 1, (
-        f"Expected AssistantAgent.run called once, got {len(assistant_calls)}"
-    )
-    print("PASSED: AssistantAgent.run called even when Mem0 raises")
+    with patch("requests.post", side_effect=refuse), \
+            patch("requests.get", side_effect=refuse), \
+            patch(
+                "benchmarks.shared_memory.pipeline.AssistantAgent.run",
+                counting_run,
+            ):
+        result = pipeline._run_mem0_default(
+            _make_trial_data(), "eve_davis__mem0_default",
+        )
 
-
-if __name__ == "__main__":
-    test_no_create_memory_calls()
-    test_no_search_memories_calls()
-    test_add_called_before_search()
-    test_add_called_twice_before_search()
-    test_add_exception_sets_retrieved_context_count_zero()
-    test_search_exception_sets_retrieved_context_count_zero()
-    test_exception_does_not_fail_trial()
-    test_exception_does_not_prevent_assistant_run()
-    print("\nAll mem0_default unit tests passed.")
+    assert result is not None
+    assert result.method == "mem0_default"
+    assert result.assistant_response == "ok"
+    assert len(assistant_calls) == 1
+    assert result.retrieved_context_count is None

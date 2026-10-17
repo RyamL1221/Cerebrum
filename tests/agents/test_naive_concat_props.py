@@ -78,6 +78,13 @@ def synthetic_trial_data_strategy(draw):
     )
 
 
+# Every example builds an AssistantAgent, which reads its config.json from
+# disk (an iCloud Drive path here). A single slow read past Hypothesis's
+# default 200 ms deadline failed test_method_is_naive_concat as "Unreliable
+# test timings" (DEV_STATUS known issue 18), so deadlines are off.
+
+_PROPERTY_SETTINGS = settings(max_examples=100, deadline=None)
+
 # ---------------------------------------------------------------------------
 # Property 3: naive_concat retrieved_context_count is always zero
 # ---------------------------------------------------------------------------
@@ -89,7 +96,7 @@ class TestNaiveConcatRetrievedContextCountIsZero:
     """
 
     @given(trial_data=synthetic_trial_data_strategy())
-    @settings(max_examples=100)
+    @_PROPERTY_SETTINGS
     def test_retrieved_context_count_is_zero(self, trial_data):
         """For any SyntheticTrialData, _run_naive_concat must set retrieved_context_count=0."""
         pipeline = MethodPipeline(method="naive_concat")
@@ -112,7 +119,7 @@ class TestNaiveConcatRetrievedContextCountIsZero:
         )
 
     @given(trial_data=synthetic_trial_data_strategy())
-    @settings(max_examples=100)
+    @_PROPERTY_SETTINGS
     def test_method_is_naive_concat(self, trial_data):
         """For any SyntheticTrialData, _run_naive_concat must set method='naive_concat'."""
         pipeline = MethodPipeline(method="naive_concat")
@@ -149,7 +156,7 @@ class TestNaiveConcatPromptCompleteness:
         profile=synthetic_profile_strategy(),
         task_context=synthetic_task_context_strategy(),
     )
-    @settings(max_examples=100)
+    @_PROPERTY_SETTINGS
     def test_prompt_contains_user_name(self, profile, task_context):
         """The naive_concat prompt must contain the user's name."""
         trial_data = SyntheticTrialData(
@@ -182,7 +189,7 @@ class TestNaiveConcatPromptCompleteness:
         profile=synthetic_profile_strategy(),
         task_context=synthetic_task_context_strategy(),
     )
-    @settings(max_examples=100)
+    @_PROPERTY_SETTINGS
     def test_prompt_contains_at_least_one_preferred_tool(self, profile, task_context):
         """The naive_concat prompt must contain at least one preferred tool."""
         trial_data = SyntheticTrialData(
@@ -214,7 +221,7 @@ class TestNaiveConcatPromptCompleteness:
         profile=synthetic_profile_strategy(),
         task_context=synthetic_task_context_strategy(),
     )
-    @settings(max_examples=100)
+    @_PROPERTY_SETTINGS
     def test_prompt_contains_preferred_language(self, profile, task_context):
         """The naive_concat prompt must contain the preferred language."""
         trial_data = SyntheticTrialData(
@@ -246,7 +253,7 @@ class TestNaiveConcatPromptCompleteness:
         profile=synthetic_profile_strategy(),
         task_context=synthetic_task_context_strategy(),
     )
-    @settings(max_examples=100)
+    @_PROPERTY_SETTINGS
     def test_prompt_contains_current_project(self, profile, task_context):
         """The naive_concat prompt must contain the current project name."""
         trial_data = SyntheticTrialData(
@@ -278,7 +285,7 @@ class TestNaiveConcatPromptCompleteness:
         profile=synthetic_profile_strategy(),
         task_context=synthetic_task_context_strategy(),
     )
-    @settings(max_examples=100)
+    @_PROPERTY_SETTINGS
     def test_prompt_contains_at_least_one_goal(self, profile, task_context):
         """The naive_concat prompt must contain at least one goal."""
         trial_data = SyntheticTrialData(
@@ -310,7 +317,7 @@ class TestNaiveConcatPromptCompleteness:
         profile=synthetic_profile_strategy(),
         task_context=synthetic_task_context_strategy(),
     )
-    @settings(max_examples=100)
+    @_PROPERTY_SETTINGS
     def test_prompt_contains_section_headers(self, profile, task_context):
         """The naive_concat prompt must contain the required section headers."""
         trial_data = SyntheticTrialData(
@@ -361,3 +368,38 @@ if __name__ == "__main__":
     print("PASSED: prompt contains at least one goal")
     t4.test_prompt_contains_section_headers()
     print("PASSED: prompt contains all section headers")
+
+
+def test_slow_config_read_does_not_fail_property_tests():
+    """One 250 ms config read (a slow disk / iCloud read) must not fail a
+    property test that builds an AssistantAgent per example. Under
+    Hypothesis's default 200 ms deadline it did (DeadlineExceeded ->
+    FlakyFailure); see the note above Property 3."""
+    import itertools
+    import time
+
+    from cerebrum.example.agents.assistant_agent.agent import AssistantAgent
+
+    real = AssistantAgent.load_config
+    calls = itertools.count()
+
+    def stalling(self):
+        if next(calls) == 5:
+            time.sleep(0.25)
+        return real(self)
+
+    @given(trial_data=synthetic_trial_data_strategy())
+    @_PROPERTY_SETTINGS
+    def prop(trial_data):
+        pipeline = MethodPipeline(method="naive_concat")
+        with patch(
+            "benchmarks.shared_memory.pipeline.AssistantAgent.run",
+            return_value={"agent_name": "assistant_agent",
+                          "result": "mocked response", "rounds": 1},
+        ):
+            result = pipeline._run_naive_concat(
+                trial_data, f"{trial_data.user_id}__naive_concat")
+        assert result.method == "naive_concat"
+
+    with patch.object(AssistantAgent, "load_config", stalling):
+        prop()

@@ -39,6 +39,7 @@ Validates: Requirements 1.1, 1.2, 1.3, 1.4, 1.5
 
 from __future__ import annotations
 
+import pytest
 import random
 import sys
 import traceback
@@ -517,6 +518,16 @@ _latency_strategy = st.floats(min_value=0.0, max_value=300.0)
 _delay_strategy = st.floats(min_value=0.0, max_value=100.0)
 
 
+@pytest.mark.xfail(
+    strict=True,
+    reason=(
+    "Bug-demonstration test: models the PRE-barrier kernel and must "
+    "fail. The fix is the AIOS MemoryWriteBarrier "
+    "(aios/memory/write_barrier.py, .kiro/specs/"
+    "kernel-memory-write-barrier); the fixed behavior is covered by "
+    "test_kernel_write_barrier_fix_verification.py."
+    ),
+)
 @given(
     writes=_writes_strategy,
     target_user_id=_user_id_strategy,
