@@ -567,7 +567,8 @@ class MethodPipeline:
                 trial_data, method_user_id, trial_id=trial_id,
                 run_id=run_id,
             )
-        elif self.method in ("kernel_shared_tuned", "kernel_shared_adaptive"):
+        elif self.method in ("kernel_shared_tuned", "kernel_shared_adaptive",
+                             "kernel_shared_learner"):
             # The tuned/adaptive tiers share kernel_shared's exact client-side
             # call path (AgentPipeline with share_memory=True). They differ ONLY
             # in server-side kernel memory-gating config (static thresholds vs.
@@ -592,6 +593,7 @@ class MethodPipeline:
             raise ValueError(
                 f"Unknown method: {self.method!r}. Valid methods are: "
                 "kernel_shared, kernel_shared_tuned, kernel_shared_adaptive, "
+                "kernel_shared_learner, "
                 "naive_concat, vanilla_rag, mem0_default."
             )
 

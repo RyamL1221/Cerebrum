@@ -87,6 +87,7 @@ _GATING_VERIFIED_METHODS = (
     "kernel_shared",
     "kernel_shared_tuned",
     "kernel_shared_adaptive",
+    "kernel_shared_learner",
 )
 
 # Expected kernel gating state per tier, asserted by the pre-flight check.
@@ -104,6 +105,15 @@ _GATING_EXPECTATIONS: dict[str, dict[str, bool]] = {
     },
     "kernel_shared_adaptive": {
         "adaptive_policy_enabled": True,
+    },
+    # Subtask 16: the kernel's learner mode (gate_policy.mode learner;
+    # thresholds from the batch loop). A string field, compared by
+    # equality. Not part of ``--method all`` (its kernel config differs
+    # from every other tier); full wiring is Subtask 22.
+    "kernel_shared_learner": {
+        "policy_mode": "learner",
+        "adaptive_policy_enabled": False,
+        "static_thresholds_enabled": False,
     },
 }
 
@@ -224,6 +234,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
             "kernel_shared",
             "kernel_shared_tuned",
             "kernel_shared_adaptive",
+            "kernel_shared_learner",
             "naive_concat",
             "vanilla_rag",
             "mem0_default",
@@ -1121,11 +1132,16 @@ class EvaluationOrchestrator:
         actual = {
             "adaptive_policy_enabled": adaptive_policy_enabled,
             "static_thresholds_enabled": static_thresholds_enabled,
+            "policy_mode": status.get("policy_mode"),
         }
+        # Booleans must be exactly True / False (identity); strings
+        # (policy_mode) are compared by equality.
         mismatches = [
             f"{field}: expected {expected!r}, server reported {actual.get(field)!r}"
             for field, expected in expectations.items()
-            if actual.get(field) is not expected
+            if (actual.get(field) is not expected
+                if isinstance(expected, bool)
+                else actual.get(field) != expected)
         ]
         if mismatches:
             raise RuntimeError(
