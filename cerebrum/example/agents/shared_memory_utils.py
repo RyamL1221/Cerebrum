@@ -114,38 +114,13 @@ def filter_shared_memories(
 # --- Single-memory types: schema keys and key aliases ---
 #
 # A user has ONE profile memory and ONE task_context memory; each is
-# updated in place. Their content is a JSON object with exactly the keys
-# below (the benchmark's SyntheticProfile / SyntheticTaskContext
-# schemas). An extraction model sometimes spells a key differently; the
-# alias maps below are the one place those spellings are recorded.
-SCHEMA_KEYS: Dict[str, tuple] = {
-    MEMORY_TYPE_PROFILE: (
-        "user_name", "preferred_tools", "preferred_language",
-        "response_style",
-    ),
-    MEMORY_TYPE_TASK_CONTEXT: (
-        "current_project", "active_experiment", "goals", "blockers",
-        "next_steps",
-    ),
-}
-
-KEY_ALIASES: Dict[str, Dict[str, str]] = {
-    MEMORY_TYPE_PROFILE: {
-        "name": "user_name",
-        "username": "user_name",
-        "tools": "preferred_tools",
-        "language": "preferred_language",
-        "preferred_programming_language": "preferred_language",
-        "style": "response_style",
-    },
-    MEMORY_TYPE_TASK_CONTEXT: {
-        "project": "current_project",
-        "experiment": "active_experiment",
-        "goal": "goals",
-        "blocker": "blockers",
-        "next_step": "next_steps",
-    },
-}
+# updated in place. Their content is a JSON object with exactly the
+# SCHEMA_KEYS (the benchmark's SyntheticProfile / SyntheticTaskContext
+# schemas). An extraction model sometimes spells a key differently;
+# KEY_ALIASES is the one place those spellings are recorded. Both live in
+# the SDK (cerebrum.memory.schema) so the kernel's memory formatter reads
+# the same map.
+from cerebrum.memory.schema import KEY_ALIASES, SCHEMA_KEYS  # noqa: E402,F401
 
 # The existence check asks for every memory of the user (the kernel
 # returns the first k rows it holds), then filters by memory_type here.
