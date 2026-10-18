@@ -778,6 +778,85 @@ class CandidateTrialResult:
     results_json_path: str
     results_csv_path: Optional[str]
     output_dir: str
+    # Subtask 15: completed trials' rewards keyed by trial_index (for paired
+    # comparisons between candidates replaying the same users) and the mean
+    # injected memory-block tokens over the run's injection events.
+    per_trial_by_index: Dict[str, float] = field(default_factory=dict)
+    mean_block_tokens: Optional[float] = None
+
+
+@dataclass
+class SessionSpec:
+    """Session mode on the fixed dataset (Subtask 15): every candidate
+    replays the same ``users`` x ``interactions`` of ``split``."""
+
+    dataset: str
+    split: str = "dev"
+    users: int = 4
+    interactions: int = 6
+
+    @property
+    def num_trials(self) -> int:
+        return self.users * self.interactions
+
+
+def keyed_rewards(results_json: Dict[str, Any]) -> Dict[str, float]:
+    """``{trial_index: reward}`` for the completed trials (same exclusion
+    policy as :func:`aggregate_judge_scores`)."""
+    out: Dict[str, float] = {}
+    for cond in results_json.get("conditions", []) or []:
+        for trial in cond.get("trials", []) or []:
+            if trial.get("failed") is True:
+                continue
+            reward = _trial_reward(trial)
+            if reward is not None and trial.get("trial_index") is not None:
+                out[str(trial["trial_index"])] = reward
+    return out
+
+
+def mean_block_tokens(episode_log: str | Path) -> Optional[float]:
+    """Mean ``memory_block_tokens`` over a run's episode ``injection``
+    events (0 for an empty injection), or None when there is no log."""
+    path = Path(episode_log)
+    if not path.exists():
+        return None
+    vals: List[float] = []
+    for rec in _read_jsonl_tolerant(path):
+        if rec.get("event") == "injection":
+            vals.append(float(rec.get("memory_block_tokens") or 0))
+    return sum(vals) / len(vals) if vals else None
+
+
+def build_harness_cmd(
+    python_executable: str, model_name: str, model_backend: str,
+    num_trials: int, output_dir: str | Path, run_id: str, kernel_url: str,
+    judge_model: str, session: Optional[SessionSpec] = None,
+) -> List[str]:
+    """The ``run_evaluation.py`` command for one candidate batch:
+    ``--trials N`` single-interaction trials, or with ``session`` a replay
+    of the fixed dataset's first ``users`` x ``interactions``."""
+    cmd = [
+        python_executable,
+        "benchmarks/shared_memory/run_evaluation.py",
+    ]
+    if session is None:
+        cmd += ["--trials", str(num_trials)]
+    else:
+        cmd += [
+            "--dataset", str(session.dataset), "--split", session.split,
+            "--users", str(session.users),
+            "--interactions-per-user", str(session.interactions),
+        ]
+    cmd += [
+        "--method", "kernel_shared_tuned",
+        "--assistant-model", f"{model_name}:{model_backend}",
+        "--judge-model", judge_model,
+        "--kernel-url", kernel_url,
+        "--output", str(output_dir),
+        "--run-id", run_id,
+        "--csv",
+    ]
+    return cmd
 
 
 def _trial_reward(trial: Dict[str, Any]) -> Optional[float]:
@@ -894,6 +973,7 @@ def parse_candidate_results(
         raise TrialRunError(f"Could not read/parse results file {path}: {e}") from e
 
     batch_mean, rewards, completed, failed = aggregate_judge_scores(data)
+    keyed = keyed_rewards(data)
     return CandidateTrialResult(
         model_name=model_name,
         threshold_name=threshold_name,
@@ -906,6 +986,7 @@ def parse_candidate_results(
         results_json_path=str(path.resolve()),
         results_csv_path=str(Path(results_csv_path).resolve()) if results_csv_path else None,
         output_dir=str(Path(output_dir).resolve()) if output_dir else str(path.parent.resolve()),
+        per_trial_by_index=keyed,
     )
 
 
@@ -922,8 +1003,16 @@ def run_candidate_trials(
     cerebrum_repo_dir: str | Path | None = None,
     python_executable: str | None = None,
     timeout_s: float = 3600.0,
+    session: Optional[SessionSpec] = None,
+    episode_dir: str | Path | None = None,
 ) -> CandidateTrialResult:
     """Run N trials for one candidate against an already-verified live kernel.
+
+    With ``session`` (Subtask 15) the batch replays the fixed dataset's
+    ``users`` x ``interactions`` instead of ``--trials N`` (``num_trials``
+    is then ``session.num_trials``), and with ``episode_dir`` (the AIOS
+    ``logs/episodes``) the result carries the run's mean injected
+    memory-block tokens.
 
     Invokes ``run_evaluation.py`` via subprocess with the exact flags confirmed
     in Subtask 3 (``docs/threshold-search-harness-invocation.md``):
@@ -971,19 +1060,11 @@ def run_candidate_trials(
     if python_executable is None:
         python_executable = sys.executable
 
-    assistant_arg = f"{model_name}:{model_backend}"
-    cmd = [
-        python_executable,
-        "benchmarks/shared_memory/run_evaluation.py",
-        "--trials", str(num_trials),
-        "--method", "kernel_shared_tuned",
-        "--assistant-model", assistant_arg,
-        "--judge-model", judge_model,
-        "--kernel-url", kernel_url,
-        "--output", str(output_dir),
-        "--run-id", run_id,
-        "--csv",
-    ]
+    if session is not None:
+        num_trials = session.num_trials
+    cmd = build_harness_cmd(
+        python_executable, model_name, model_backend, num_trials,
+        output_dir, run_id, kernel_url, judge_model, session=session)
     logger.info("Running candidate trials: %s", " ".join(cmd))
 
     try:
@@ -1018,6 +1099,9 @@ def run_candidate_trials(
         results_csv_path=results_csv_path if results_csv_path.exists() else None,
         output_dir=output_dir,
     )
+    if episode_dir is not None:
+        result.mean_block_tokens = mean_block_tokens(
+            Path(episode_dir) / f"{run_id}.jsonl")
     logger.info(
         "Candidate scored: model=%s %s=%s → batch_mean=%s "
         "(completed=%d, failed=%d, requested=%d) | results=%s",
@@ -1086,6 +1170,10 @@ class CandidateAttempt:
     num_trials_completed: int
     num_trials_failed: int
     results_json_path: Optional[str] = None
+    # Subtask 15: per-trial rewards (trial_index -> reward) and the mean
+    # injected memory-block tokens; empty / None for older records.
+    per_trial: Dict[str, float] = field(default_factory=dict)
+    mean_block_tokens: Optional[float] = None
 
 
 @dataclass
@@ -1109,6 +1197,10 @@ class CoordinateSearchState:
     current_threshold: Optional[str] = None
     history: List[CandidateAttempt] = field(default_factory=list)
     completed: bool = False
+    # Value a not-yet-searched gate is held at (Subtask 15: the
+    # permissive, gates-off values); a gate absent here is held at
+    # DEFAULT_BASELINE_THRESHOLD.
+    baselines: Dict[str, float] = field(default_factory=dict)
 
     def held_defaults(self, searching: str) -> Dict[str, float]:
         """Return the ``default`` values to hold while searching ``searching``.
@@ -1124,7 +1216,8 @@ class CoordinateSearchState:
             if tname in self.winners:
                 held[tname] = self.winners[tname]
             else:
-                held[tname] = DEFAULT_BASELINE_THRESHOLD
+                held[tname] = self.baselines.get(
+                    tname, DEFAULT_BASELINE_THRESHOLD)
         return held
 
 
@@ -1203,6 +1296,8 @@ def search_one_threshold(
     state: Optional[CoordinateSearchState] = None,
     progress_log: Optional["ProgressLog"] = None,
     prior_attempts: Optional[Dict[float, CandidateAttempt]] = None,
+    session: Optional[SessionSpec] = None,
+    episode_dir: str | Path | None = None,
 ) -> tuple[float, List[CandidateAttempt]]:
     """Search one threshold's candidate grid; return the winning value.
 
@@ -1288,17 +1383,24 @@ def search_one_threshold(
             aios_repo_dir=aios_repo_dir,
             kernel_url=kernel_url,
         )
+        extra: Dict[str, Any] = {}
+        if session is not None:
+            extra["session"] = session
+        if episode_dir is not None:
+            extra["episode_dir"] = episode_dir
         try:
             result = run_fn(
                 model_name=model_name,
                 model_backend=model_backend,
                 threshold_name=threshold_name,
                 value=value,
-                num_trials=trials_per_candidate,
+                num_trials=(session.num_trials if session is not None
+                            else trials_per_candidate),
                 output_dir=out_dir,
                 run_id=tag,
                 kernel_url=kernel_url,
                 judge_model=judge_model,
+                **extra,
             )
         finally:
             # Always stop the candidate's kernel before the next candidate.
@@ -1311,6 +1413,8 @@ def search_one_threshold(
             num_trials_completed=result.num_trials_completed,
             num_trials_failed=result.num_trials_failed,
             results_json_path=result.results_json_path,
+            per_trial=dict(getattr(result, "per_trial_by_index", {}) or {}),
+            mean_block_tokens=getattr(result, "mean_block_tokens", None),
         )
         attempts.append(attempt)
         if state is not None:
@@ -1328,6 +1432,14 @@ def search_one_threshold(
     return winning_value, attempts
 
 
+def grid_for(candidates, threshold_name: str):
+    """The grid for one gate: ``candidates`` itself, or its entry when it
+    is a per-gate mapping (Subtask 15 per-model grids)."""
+    if isinstance(candidates, dict):
+        return tuple(candidates[threshold_name])
+    return tuple(candidates)
+
+
 def search_one_model(
     model_name: str,
     config_path: str | Path,
@@ -1343,6 +1455,9 @@ def search_one_model(
     progress_log: Optional["ProgressLog"] = None,
     resume_state: Optional[CoordinateSearchState] = None,
     all_states: Optional[Dict[str, "CoordinateSearchState"]] = None,
+    baselines: Optional[Dict[str, float]] = None,
+    session: Optional[SessionSpec] = None,
+    episode_dir: str | Path | None = None,
 ) -> CoordinateSearchState:
     """Run the full three-step coordinate search for one model.
 
@@ -1380,7 +1495,8 @@ def search_one_model(
         state.model_backend = state.model_backend or model_backend
     else:
         state = CoordinateSearchState(model_name=model_name, model_backend=model_backend)
-
+    if baselines:
+        state.baselines = dict(baselines)
     # Prior attempts recovered per threshold, for resuming the in-progress one.
     prior_by_threshold: Dict[str, Dict[float, CandidateAttempt]] = {}
     for a in state.history:
@@ -1404,7 +1520,7 @@ def search_one_model(
             config_path=config_path,
             aios_repo_dir=aios_repo_dir,
             output_root=output_root,
-            candidates=candidates,
+            candidates=grid_for(candidates, threshold_name),
             trials_per_candidate=trials_per_candidate,
             kernel_url=kernel_url,
             judge_model=judge_model,
@@ -1413,6 +1529,8 @@ def search_one_model(
             state=state,
             progress_log=progress_log,
             prior_attempts=prior_by_threshold.get(threshold_name),
+            session=session,
+            episode_dir=episode_dir,
         )
         # Thread this step's winner forward into subsequent steps.
         state.winners[threshold_name] = winning_value
@@ -1444,6 +1562,10 @@ def run_full_search(
     write_final: bool = True,
     resume: bool = True,
     progress_root: str | Path | None = None,
+    grids_by_model: Optional[Dict[str, Dict[str, Any]]] = None,
+    baselines: Optional[Dict[str, float]] = None,
+    session: Optional[SessionSpec] = None,
+    episode_dir: str | Path | None = None,
 ) -> Dict[str, CoordinateSearchState]:
     """Search all models independently, then write the 9 winners ONCE.
 
@@ -1483,6 +1605,7 @@ def run_full_search(
     if resume:
         recovered = load_progress(
             search_run_id, progress_root=progress_root, candidates=candidates,
+            grids_by_model=grids_by_model,
         )
         if recovered:
             logger.info(
@@ -1511,7 +1634,10 @@ def run_full_search(
             config_path=config_path,
             aios_repo_dir=aios_repo_dir,
             output_root=output_root,
-            candidates=candidates,
+            candidates=(grids_by_model or {}).get(model_name, candidates),
+            baselines=baselines,
+            session=session,
+            episode_dir=episode_dir,
             trials_per_candidate=trials_per_candidate,
             kernel_url=kernel_url,
             judge_model=judge_model,
@@ -1676,6 +1802,8 @@ class ProgressLog:
             "num_trials_completed": attempt.num_trials_completed,
             "num_trials_failed": attempt.num_trials_failed,
             "results_json_path": attempt.results_json_path,
+            "per_trial": dict(attempt.per_trial or {}),
+            "mean_block_tokens": attempt.mean_block_tokens,
             "ts": time.time(),
         }
         line = json.dumps(record) + "\n"
@@ -1749,6 +1877,7 @@ def load_progress(
     search_run_id: str,
     progress_root: str | Path | None = None,
     candidates=DEFAULT_CANDIDATE_GRID,
+    grids_by_model: Optional[Dict[str, Dict[str, Any]]] = None,
 ) -> Dict[str, CoordinateSearchState]:
     """Reconstruct per-model :class:`CoordinateSearchState` from disk.
 
@@ -1772,7 +1901,6 @@ def load_progress(
     Returns:
         model name → reconstructed :class:`CoordinateSearchState`.
     """
-    full_grid = set(candidates)
     root = Path(progress_root) if progress_root else default_progress_root()
     attempts_path = root / search_run_id / "attempts.jsonl"
     records = _read_jsonl_tolerant(attempts_path)
@@ -1804,6 +1932,8 @@ def load_progress(
                 num_trials_completed=r.get("num_trials_completed", 0),
                 num_trials_failed=r.get("num_trials_failed", 0),
                 results_json_path=r.get("results_json_path"),
+                per_trial=r.get("per_trial") or {},
+                mean_block_tokens=r.get("mean_block_tokens"),
             )
             state.history.append(attempt)
             per_threshold.setdefault(r["threshold_name"], []).append(attempt)
@@ -1818,6 +1948,8 @@ def load_progress(
             for a in attempts_for_t:
                 latest_by_value[a.value] = a
             attempted_values = set(latest_by_value.keys())
+            model_grid = (grids_by_model or {}).get(model_name, candidates)
+            full_grid = set(grid_for(model_grid, tname))
             if attempted_values >= full_grid:
                 winning_value, _ = select_winner(list(latest_by_value.values()))
                 state.winners[tname] = winning_value
@@ -1832,3 +1964,104 @@ def load_progress(
         states[model_name] = state
 
     return states
+
+
+# ---------------------------------------------------------------------------
+# 8. Paired comparison of candidates (Subtask 15)
+# ---------------------------------------------------------------------------
+#
+# Every candidate of a session-mode search replays the same users and
+# interactions, so trial i of one candidate and trial i of another are the
+# same (user, interaction) under two thresholds. The difference of their
+# rewards is paired; the 95% interval is a percentile bootstrap over the
+# paired trials (seeded, deterministic).
+
+
+def paired_difference(
+    candidate: Dict[str, float], winner: Dict[str, float],
+    n_boot: int = 10000, seed: int = 15,
+) -> Dict[str, Any]:
+    """Mean per-trial reward difference (candidate - winner) over the
+    trials both completed, with a 95% percentile-bootstrap interval."""
+    import random
+
+    keys = sorted(set(candidate) & set(winner), key=lambda k: int(k))
+    diffs = [candidate[k] - winner[k] for k in keys]
+    if not diffs:
+        return {"n_pairs": 0, "mean_diff": None, "ci_low": None,
+                "ci_high": None}
+    rng = random.Random(seed)
+    n = len(diffs)
+    boots = sorted(
+        sum(diffs[rng.randrange(n)] for _ in range(n)) / n
+        for _ in range(n_boot))
+    return {
+        "n_pairs": n,
+        "mean_diff": sum(diffs) / n,
+        "ci_low": boots[int(0.025 * n_boot)],
+        "ci_high": boots[int(0.975 * n_boot) - 1],
+    }
+
+
+def step_report(
+    attempts: List[CandidateAttempt], grid, n_boot: int = 10000,
+    seed: int = 15,
+) -> Dict[str, Any]:
+    """One gate's search step: the winner (selection rule unchanged),
+    each candidate's mean score, mean injected block tokens and paired
+    difference from the winner, and whether the winner is distinguishable
+    from its grid neighbors (a neighbor is indistinguishable when its 95%
+    interval contains 0, or it has no paired trials)."""
+    latest: Dict[float, CandidateAttempt] = {}
+    for a in attempts:
+        latest[a.value] = a
+    ordered = [latest[v] for v in grid if v in latest]
+    winner_value, winner_score = select_winner(ordered)
+    win = latest[winner_value]
+    rows = []
+    for a in ordered:
+        diff = (paired_difference(a.per_trial, win.per_trial, n_boot, seed)
+                if a.value != winner_value else
+                {"n_pairs": len(win.per_trial), "mean_diff": 0.0,
+                 "ci_low": 0.0, "ci_high": 0.0})
+        rows.append({
+            "value": a.value, "mean_score": a.batch_mean_score,
+            "trials_completed": a.num_trials_completed,
+            "trials_failed": a.num_trials_failed,
+            "mean_block_tokens": a.mean_block_tokens, **diff,
+        })
+    idx = [r["value"] for r in rows].index(winner_value)
+    neighbors = [rows[i] for i in (idx - 1, idx + 1) if 0 <= i < len(rows)]
+    indist = [
+        r["value"] for r in neighbors
+        if r["n_pairs"] == 0 or r["ci_low"] is None
+        or r["ci_low"] <= 0.0 <= r["ci_high"]
+    ]
+    return {
+        "winner": winner_value, "winner_score": winner_score,
+        "candidates": rows,
+        "indistinguishable_neighbors": indist,
+        "winner_distinguishable": not indist,
+    }
+
+
+def search_report(
+    search_run_id: str,
+    grids_by_model: Dict[str, Dict[str, Any]],
+    progress_root: str | Path | None = None,
+) -> Dict[str, Any]:
+    """``{model: {gate: step_report}}`` for every gate whose grid has been
+    fully attempted, read from the run's attempts log."""
+    states = load_progress(search_run_id, progress_root=progress_root,
+                           grids_by_model=grids_by_model)
+    out: Dict[str, Any] = {}
+    for model, state in states.items():
+        out[model] = {}
+        for gate in _SEARCH_ORDER:
+            if gate not in state.winners:
+                continue
+            grid = grid_for(grids_by_model[model], gate)
+            atts = [a for a in state.history if a.threshold_name == gate]
+            out[model][gate] = step_report(atts, grid)
+    return out
+
