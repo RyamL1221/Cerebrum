@@ -14,6 +14,12 @@ drawn from the persona pool in ``facts.py``:
   facts plus ``N_DECOYS`` decoys from a DIFFERENT pool persona — the same
   list shape the live harness sends, so the judge sees what it sees live.
 
+With ``--decoys-from-dataset <pm_v1.json>`` (Subtask 15) the decoys
+come instead from OTHER users of the dataset's ``--split`` (their
+profile plus the task context of one of their interactions): decoys
+that look like the trial's own data, so the rate measures the judge on
+the benchmark it is used on.
+
 It reports the decoy false-relevance rate (overall and by the decoy's own
 fact type), the rate real facts are marked relevant, how often the
 replicates agree on a real fact, and a seeded sample of judgments with
@@ -69,9 +75,22 @@ def _read_jsonl(path: str) -> List[dict]:
         return [json.loads(line) for line in fh if line.strip()]
 
 
-def load_trials(audit_path: str, episode_dir: str) -> List[dict]:
+def load_trials(audit_path: str, episode_dir: str,
+                dataset_path: str = None) -> List[dict]:
     """One dict per saved trial: run id, trial ordinal, query, response
-    (from the episode log), and the real facts as ``FactRecord``s."""
+    (from the episode log), and the real facts as ``FactRecord``s.
+
+    A row with no facts (the live judge call failed, so the harness
+    recorded none) gets its real facts rebuilt from ``dataset_path``:
+    the user's profile and the task context of that user's n-th
+    interaction (rows are in trial order).
+    """
+    rebuild = None
+    if dataset_path:
+        with open(dataset_path, encoding="utf-8") as fh:
+            ds = json.load(fh)
+        rebuild = {u["user_key"]: u for u in ds["users"]}
+    seen_per_user: Dict[str, int] = defaultdict(int)
     rows = _read_jsonl(audit_path)
     if not rows:
         return []
@@ -96,6 +115,11 @@ def load_trials(audit_path: str, episode_dir: str) -> List[dict]:
                        source_category=f["category"])
             for f in row["facts"] if not f["is_decoy"]
         ]
+        uid = row.get("user_id", "")
+        n_user = seen_per_user[uid]
+        seen_per_user[uid] += 1
+        if not reals and rebuild is not None:
+            reals = _rebuilt_reals(rebuild, uid, n_user)
         trials.append({
             "run_id": run_id, "trial": i, "user_id": row.get("user_id", ""),
             "query": row["query"], "response": response, "reals": reals,
@@ -105,19 +129,86 @@ def load_trials(audit_path: str, episode_dir: str) -> List[dict]:
     return trials
 
 
+def _rebuilt_reals(users: dict, user_id: str, interaction: int):
+    """Real facts of ``user_id``'s ``interaction``-th trial, from the
+    dataset (the same inventory the live harness builds)."""
+    from benchmarks.shared_memory.facts import build_real_facts
+    from benchmarks.shared_memory.models import (
+        SyntheticProfile, SyntheticTaskContext, SyntheticTrialData,
+    )
+
+    key = dataset_user_key(user_id, users)
+    if not key:
+        return []
+    u = users[key]
+    it = u["interactions"][interaction]
+    return build_real_facts(SyntheticTrialData(
+        profile=SyntheticProfile(**u["profile"]),
+        task_context=SyntheticTaskContext(**it["task_context"]),
+        follow_up_query=it["follow_up_query"], user_id=user_id))
+
+
 def decoys_for(trial: dict, replicate: int, persona_idx: int,
-               n: int = N_DECOYS) -> List[FactRecord]:
-    """``n`` seeded decoys from pool persona ``persona_idx``, skipping any
-    whose value occurs in one of the trial's real facts."""
+               n: int = N_DECOYS, source=None) -> List[FactRecord]:
+    """``n`` seeded decoys from pool persona ``persona_idx`` (or from
+    ``source``, another user's trial data), skipping any whose value
+    occurs in one of the trial's real facts."""
     real_text = " ".join(f.text for f in trial["reals"]).casefold()
     pool = build_decoy_facts(
-        decoy_persona_at(persona_idx), trial["user_id"], n=10 ** 6,
+        source if source is not None else decoy_persona_at(persona_idx),
+        trial["user_id"], n=10 ** 6,
         seed=f"{trial['run_id']}|{trial['trial']}|{replicate}")
     return [d for d in pool if d.value.casefold() not in real_text][:n]
 
 
+def dataset_user_key(user_id: str, keys) -> str:
+    """The dataset user key a run-scoped user id starts with."""
+    for key in sorted(keys, key=len, reverse=True):
+        if user_id.startswith(key + "_") or user_id == key:
+            return key
+    return ""
+
+
+def dataset_decoy_sources(dataset_path: str, split: str):
+    """``{user_key: [SyntheticTrialData per interaction]}`` for the
+    split's users: candidate decoy sources (Subtask 15)."""
+    from benchmarks.shared_memory.models import (
+        SyntheticProfile, SyntheticTaskContext, SyntheticTrialData,
+    )
+
+    with open(dataset_path, encoding="utf-8") as fh:
+        ds = json.load(fh)
+    users = {u["user_key"]: u for u in ds["users"]}
+    out = {}
+    for key in ds["splits"][split]:
+        u = users[key]
+        out[key] = [
+            SyntheticTrialData(
+                profile=SyntheticProfile(**u["profile"]),
+                task_context=SyntheticTaskContext(**it["task_context"]),
+                follow_up_query="(decoy source)",
+                user_id=f"decoy_{key}", session_id=f"decoy_{key}",
+            )
+            for it in u["interactions"]
+        ]
+    return out
+
+
+def pick_dataset_source(trial: dict, replicate: int, sources):
+    """A seeded (other user, interaction) decoy source; replicate r of a
+    trial uses the r-th user of a seeded order of the OTHER users."""
+    own = dataset_user_key(trial["user_id"], sources)
+    others = sorted(k for k in sources if k != own)
+    key = f"{trial['run_id']}|{trial['trial']}"
+    order = random.Random(f"dsusers:{key}").sample(others, len(others))
+    user = order[replicate % len(order)]
+    inter = random.Random(f"dsinter:{key}|{replicate}").randrange(
+        len(sources[user]))
+    return user, sources[user][inter]
+
+
 def rejudge(trials: List[dict], judge, replicates: int,
-            out_path: str) -> None:
+            out_path: str, sources=None) -> None:
     os.makedirs(os.path.dirname(out_path), exist_ok=True)
     with open(out_path, "w", encoding="utf-8") as fh:
         for trial in trials:
@@ -125,7 +216,15 @@ def rejudge(trials: List[dict], judge, replicates: int,
             personas = random.Random(f"personas:{key}").sample(
                 range(len(DECOY_PERSONAS)), replicates)
             for rep, persona_idx in enumerate(personas):
-                facts = trial["reals"] + decoys_for(trial, rep, persona_idx)
+                decoy_user = None
+                if sources is not None:
+                    decoy_user, src = pick_dataset_source(trial, rep,
+                                                          sources)
+                    facts = trial["reals"] + decoys_for(
+                        trial, rep, persona_idx, source=src)
+                else:
+                    facts = trial["reals"] + decoys_for(
+                        trial, rep, persona_idx)
                 random.Random(f"order:{key}|{rep}").shuffle(facts)
                 verdicts = judge.evaluate(
                     trial["query"], trial["response"], facts)
@@ -134,7 +233,9 @@ def rejudge(trials: List[dict], judge, replicates: int,
                         trial["query"], trial["response"], facts)
                 fh.write(json.dumps({
                     "run_id": trial["run_id"], "trial": trial["trial"],
-                    "replicate": rep, "decoy_persona": persona_idx,
+                    "replicate": rep,
+                    "decoy_persona": (None if decoy_user else persona_idx),
+                    "decoy_user": decoy_user,
                     "user_id": trial["user_id"], "query": trial["query"],
                     "response": trial["response"],
                     "judge_failed": not verdicts,
@@ -244,14 +345,25 @@ def main(argv=None) -> int:
                          "different pool persona")
     ap.add_argument("--output", required=True)
     ap.add_argument("--summarize-only", action="store_true")
+    ap.add_argument("--decoys-from-dataset", default=None,
+                    help="draw decoys from OTHER users of this dataset's "
+                         "--split instead of the persona pool")
+    ap.add_argument("--split", default="dev")
     args = ap.parse_args(argv)
-    if args.replicates > len(DECOY_PERSONAS):
+    sources = None
+    if args.decoys_from_dataset:
+        sources = dataset_decoy_sources(args.decoys_from_dataset,
+                                        args.split)
+        if args.replicates > len(sources) - 1:
+            ap.error(f"--replicates must be <= {len(sources) - 1}")
+    elif args.replicates > len(DECOY_PERSONAS):
         ap.error(f"--replicates must be <= {len(DECOY_PERSONAS)}")
 
     out_path = os.path.join(args.output, AUDIT_NAME)
     trials: List[dict] = []
     for audit in args.audit:
-        trials += load_trials(audit, args.episode_dir)
+        trials += load_trials(audit, args.episode_dir,
+                              dataset_path=args.decoys_from_dataset)
 
     if not args.summarize_only:
         if not trials:
@@ -261,7 +373,7 @@ def main(argv=None) -> int:
         judge = MissingFactJudge(llms=_parse_model_arg(args.judge_model))
         print(f"Re-judging {len(trials)} trials x {args.replicates} "
               f"replicates with {args.judge_model}")
-        rejudge(trials, judge, args.replicates, out_path)
+        rejudge(trials, judge, args.replicates, out_path, sources=sources)
 
     originals = {(t["run_id"], t["trial"], fid): f
                  for t in trials for fid, f in t["original"].items()}
