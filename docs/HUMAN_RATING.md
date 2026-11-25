@@ -9,9 +9,10 @@ measures"; this protocol reuses them.
 Written 2026-11-20, before any rating, and revised the same day after
 a review. The kit: `benchmarks/shared_memory/human_rating.py`
 (`sample`, `analyze`), `benchmarks/shared_memory/human_rating.html`
-(the rating page) and `tests/agents/test_human_rating.py`. **The unit
-tests are written but not run**: no test of that file has been
-executed. What was exercised instead is in "What was checked".
+(the rating page) and `tests/agents/test_human_rating.py`. The unit
+tests were first run, and the page first opened in a browser, on
+2026-11-25: three faults of the page were fixed then, and this text
+was corrected where the page did otherwise ("What was checked").
 
 ## What it measures
 
@@ -513,20 +514,42 @@ and its twins; no answer text. The raters get the page and
 
 **Rating.** Open `human_rating.html` from disk (no network: the page
 loads nothing and its Content-Security-Policy forbids it), pick
-`items.json` and type the rater code. One item at a time, the rubric
-beside it; the three scores, an optional comment; back, skip, clear
-and "first unrated". Keys outside the comment box: 1 to 5 score the
-dimension that has the focus, else the first without a score, and move
-on (with all three given and no dimension focused, a digit changes no
-score and the page says how to change one); Enter or n save and go on,
-b back, s skip, x clear, c the comment (Esc leaves it), u first
-unrated, e export. Progress is kept in the browser's storage under the
-sample's id and the rater code. Where storage is off the page says so
-and still works, and progress lasts until the page is closed. One tab
-at a time: when another tab of the browser saves the same sample and
-rater code, this tab stops and saves nothing more, so that it cannot
-overwrite the other's ratings; reloading it and starting again takes
-over. The page follows the system's light or dark setting.
+`items.json` and type the rater code. One item at a time; the three
+scores, an optional comment; back, skip, clear and "first unrated".
+
+The rubric is beside the item in a window at least 960 pixels wide.
+Narrower, it follows the item, far below it (3,705 pixels down for
+one item at 390 wide), and a digit pressed with the item on screen
+scores a dimension that is not: raters use a wide window. Where the
+window is shorter than the scoring card (about 1,400 pixels high at
+1440 wide: it fit a window 1,500 pixels high and not one of 1,200),
+the card scrolls on its own: a new item shows it from its top, with
+the first two dimensions in view at 1440 by 900, and the keys bring
+each dimension they move to wholly into view. At that size an item
+reopened with only its last score missing shows that dimension cut
+off until the card is scrolled.
+
+Keys outside the comment box: 1 to 5 score the dimension that has the
+focus, else the first without a score, and move on (with all three
+given and no dimension focused, a digit changes no score and the page
+says how to change one); Enter or n save and go on (on an item with no
+score they go on too, as a skip), b back, s skip, x clear, c the
+comment (Esc leaves it), u first unrated, e export. The letter keys
+are lower case: with Caps Lock on they do nothing. A click on a score
+leaves the focus on its dimension, with no ring to show it, so the
+next digit changes that dimension, not the next one: score an item
+with the keys or with the mouse, not both.
+
+Progress is kept in the browser's storage under the sample's id and
+the rater code. Where storage is off or full the page says so and
+still works, and progress lasts until the page is closed or reloaded.
+One tab at a time: when another tab of the browser saves the same
+sample and rater code, this tab stops and saves nothing more, so that
+it cannot overwrite the other's ratings; reloading it and starting
+again takes over. A tab also saves its time on the item when it is
+hidden or closed, so a second tab that was only started under the same
+code, and then left or closed, stops the first. The page follows the
+system's light or dark setting.
 
 **Exporting.** `human_rating_<sample>_<rater>.csv`, one row per item
 in the rater's order, with the columns `sample`, `item_id`, `rater`,
@@ -534,8 +557,11 @@ in the rater's order, with the columns `sample`, `item_id`, `rater`,
 item while the page was visible), `rated_at` (when the complete
 rating was last changed, UTC) and `position`; RFC 4180 quoting, UTF-8
 with a byte-order mark. Scores are written only when all three are
-given. "Show CSV" gives the same text to copy where a download is
-blocked.
+given. "Show CSV" (on an item's screen, not on the end screen) gives
+the same rows to copy where a download is blocked: the box holds the
+file's text with the line ends the browser keeps in a text box (LF,
+where the file has CRLF), which `read_ratings` reads alike, and the
+open item's `seconds` as they stand at that moment.
 
 **Analysing.**
 
@@ -595,12 +621,75 @@ reached:
   still refused. The kit at commit 93cd6e1 refused the first two. The
   stored trees' draw is unchanged (sample `911207beb4f4`).
 
-**Not checked.** The page has not been opened in a browser: its
-layout, its keys, its storage, its second-tab guard and its download
-are unverified. The unit tests read the page as text only: its CSV
-writer, each rater's order, its storage and its keys run in no unit
-test (the CSV writer and the order ran only in the scratch Node run
-above). The time per item is an estimate. The unit tests are unrun.
+**Run and opened, 2026-11-25** (after the kit was merged; scratch
+outputs, nothing of them committed):
+
+- The unit tests, run for the first time: 32 passed. With the two
+  added below, 34.
+- The page, opened in Google Chrome 158.0.8127.88, headless, with a
+  scratch profile, name resolution off, and real key and mouse events
+  (puppeteer-core over a pipe), on the stored trees' sample
+  (`911207beb4f4`, 141 items). What it showed:
+  - it loads from disk with no error and makes no request, and its
+    policy refused every load tried from inside it (seven kinds);
+  - the start screen names what is wrong with a bad file or rater
+    code;
+  - every key and every button does what "Rating" says, and typing in
+    the comment triggers nothing; a pass through all 141 items showed
+    them in the exported order, none wider than the window;
+  - progress comes back after a reload and after restarting the
+    browser, another rater code starts clean, and with storage blocked
+    or full the page says so and still rates and exports;
+  - the second-tab guard stops the older tab, which then saves
+    nothing, and a reload takes over with nothing lost;
+  - the export has the name, byte-order mark, columns, order and
+    quoting "Exporting" gives. `read_ratings` read it back, a comment
+    with quotes, a comma, a line break and a trailing space intact
+    (trimmed), and `analyze` ran on three such files;
+  - `seconds` counted only the time the tab was visible, and
+    `rated_at` was UTC.
+- Three faults, fixed that day and checked again in the same browser:
+  - the label of the CSV box showed on every item, though marked
+    hidden (the page's own style for a field label outranked the
+    browser's rule for `hidden`);
+  - the scoring card kept its scroll from one item to the next, so
+    after an item scored with the keys the next one opened with the
+    first dimension's anchors out of sight, and a digit scored it
+    unseen. A new item now shows the card from its top, and the keys
+    bring the dimension they move to wholly into view: at 1440 by 900
+    the third dimension, cut off while the card is at its top, is
+    wholly in view when the keys reach it;
+  - an items file with a dimension set to `null` (a hand-edited file;
+    the sampler writes none) raised in the page's check, which then
+    showed no message. It is now refused with one.
+
+  The first two are pinned as text and the third by a test that runs
+  the page's check in Node (skipped where Node is missing):
+  `test_the_page_keeps_what_the_browser_check_fixed`,
+  `test_the_pages_check_refuses_a_broken_dimension_with_a_message`.
+  The earlier key and button passes, run again on the fixed page, gave
+  the same scores, messages and focus at every step: only the label
+  and the card's position differ.
+- Where this text said more than the page does, the text was changed,
+  not the page ("Rating", "Exporting"): the rubric is beside the item
+  from 960 pixels of width only; the scoring card does not fit a
+  window 1,200 pixels high (it fit one of 1,500) and scrolls; "Show
+  CSV" shows
+  LF line ends; Enter and n also pass an item with no score; a tab
+  that is hidden or closed saves too; without storage a reload loses
+  the progress. The page does not check that a file is blind (the
+  sampler does), and shows no field it does not know.
+
+**Not checked.** A visible browser window, and any browser but Chrome.
+The system's own dark setting (only the emulated one), Chrome's own
+file dialog and download prompt (the picked file and the download were
+handed over by the driver), copying from the CSV box, a window that is
+minimised, covered or locked rather than a tab switched away, and
+touch input. The unit tests read the page as text, but for its check
+of the items file: its CSV writer, each rater's order, its storage and
+its keys run in no unit test (they ran in the browser pass above, and
+the CSV writer and the order in the scratch Node run). The time per
+item is an estimate.
 
 ## Sources
 

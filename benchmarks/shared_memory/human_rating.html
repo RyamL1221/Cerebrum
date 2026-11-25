@@ -70,6 +70,7 @@ section[hidden] { display: none; }
 }
 .note[hidden] { display: none; }
 label.field { display: block; margin: 12px 0 4px; font-weight: 600; }
+label.field[hidden] { display: none; }
 input[type="text"], textarea {
   font: inherit; color: inherit; background: var(--bg);
   border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px;
@@ -270,10 +271,14 @@ var HR = (function () {
     if (!isText(doc.sample) || !doc.sample) out.push("No sample id.");
     const rubric = doc.rubric || {};
     const dims = Array.isArray(rubric.dimensions) ? rubric.dimensions : [];
-    if (dims.map(function (d) { return d.column; }).join() !== DIMS.join()) {
+    // A dimension that is no object (null in a hand-edited file) has no
+    // column: it is named here, not read further below.
+    if (dims.map(function (d) { return d ? d.column : null; }).join() !==
+        DIMS.join()) {
       out.push("The rubric is not the three dimensions.");
     }
     dims.forEach(function (d) {
+      if (!d) return;
       const anchors = Array.isArray(d.anchors) ? d.anchors : [];
       if (!isText(d.title) || anchors.map(function (a) {
         return Array.isArray(a) ? a[0] : null;
@@ -693,6 +698,10 @@ if (typeof document !== "undefined") (function () {
     say("");
     status();
     window.scrollTo(0, 0);
+    // The scoring card scrolls on its own where the window is short:
+    // a new item shows it from its top, not from where the last item's
+    // keys left it (its end, with the first dimension out of sight).
+    $("scoring").scrollTop = 0;
     $("where").focus();
     startClock();
   }
@@ -834,7 +843,13 @@ if (typeof document !== "undefined") (function () {
       const next = HR.DIMS[n + 1];
       const options = radios(next);
       const chosen = options.find(function (i) { return i.checked; });
-      (chosen || options[0]).focus();
+      const target = chosen || options[0];
+      target.focus();
+      // The whole dimension, not only the score that took the focus:
+      // where the scoring card scrolls, the anchors of the dimension
+      // the next digit scores must be on screen.
+      const set = target.closest("fieldset");
+      if (set) set.scrollIntoView({block: "nearest"});
     } else {
       $("next").focus();
     }
