@@ -1,13 +1,16 @@
 """The human-rating kit (docs/HUMAN_RATING.md): the blinded sample, the
 raters' file, the key and the analysis.
 
-Written with the kit and not run when it was committed: the first run
-of this file is still to come. The page's script (its CSV writer, each
-rater's order, its storage and its keys) is checked here only as text:
-no test runs it."""
+Written with the kit and first run on 2026-11-25. The page is checked
+here as text, but for one test that runs its items-file check in Node
+(skipped without Node): no test opens a browser, so its CSV writer,
+each rater's order, its storage and its keys run in no test. What a
+browser showed is in docs/HUMAN_RATING.md, "What was checked"."""
 import csv
 import json
 import re
+import shutil
+import subprocess
 from collections import Counter
 from pathlib import Path
 
@@ -29,6 +32,11 @@ from benchmarks.shared_memory.models import (
 )
 
 PAGE = Path(hr.__file__).with_name("human_rating.html")
+# The page's rules run in Node where it is installed.
+NODE = shutil.which("node")
+needs_node = pytest.mark.skipif(
+    NODE is None, reason="node is not installed: the page's rules run in it"
+)
 JUDGES = (hr.PRIMARY_JUDGE, hr.SECOND_JUDGE)
 DIMS = hr.DIMENSIONS
 
@@ -945,6 +953,68 @@ def test_the_page_is_self_contained_and_reads_the_rubric_from_the_file():
     assert 'window.addEventListener("storage"' in page
     assert 'screen === "taken"' in page
     assert "HR.DIMS[HR.DIMS.length - 1]" not in page
+
+
+def test_the_page_keeps_what_the_browser_check_fixed():
+    """Two layout faults found when the page was first opened in a
+    browser (docs/HUMAN_RATING.md, "What was checked", 2026-11-25),
+    checked there after the fix and pinned here as text, since no test
+    opens a browser."""
+    page = PAGE.read_text()
+    # A hidden label stays hidden: ``label.field`` sets a display, which
+    # outranks the browser's own rule for ``hidden``, so the CSV box's
+    # label showed on every item.
+    assert re.search(r"label\.field\[hidden\]\s*\{\s*display:\s*none;\s*\}",
+                     page)
+    # A new item shows the scoring card from its top: it used to stay
+    # where the last item's keys had scrolled it, at its end, with the
+    # first dimension's anchors out of sight.
+    show = page[page.index("function show(n) {"):
+                page.index("function go(n) {")]
+    assert '$("scoring").scrollTop = 0;' in show
+    # The keys bring the whole dimension they move to into view, not
+    # only the score that takes the focus.
+    keys = page[page.index("function keyScore(value) {"):
+                page.index('document.addEventListener("keydown"')]
+    assert "scrollIntoView" in keys
+
+
+def page_rules(tmp_path, expression, **values):
+    """``expression`` over the page's rules, as the JSON it gives: the
+    page's script run in Node, where there is no document, so only
+    ``HR`` is defined (the items file's check, each rater's order, the
+    CSV). Each of ``values`` is a variable of that name."""
+    script = re.search(r"<script>\n(.*)</script>", PAGE.read_text(),
+                       re.S).group(1)
+    source = tmp_path / "page_rules.js"
+    source.write_text(
+        script + "\nconst given = " + json.dumps(values) + ";\n"
+        + "".join(f"const {name} = given.{name};\n" for name in values)
+        + f"process.stdout.write(JSON.stringify({expression}));\n")
+    done = subprocess.run([NODE, str(source)], capture_output=True,
+                          text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout)
+
+
+@needs_node
+def test_the_pages_check_refuses_a_broken_dimension_with_a_message(
+        tmp_path):
+    """The page's own check accepts the sampler's file, and refuses a
+    rubric one of whose dimensions is not an object (a hand-edited
+    file) with a message. It used to raise on a null one, so the page
+    showed no message at all."""
+    items = tmp_path / "raters" / "items.json"
+    assert hr.main(["sample", "--tree", str(grid(tmp_path / "tree", 3)),
+                    "--per-cell", "1", "--practice", "1", "--items",
+                    str(items), "--key",
+                    str(tmp_path / "private" / "key.json")]) == 0
+    doc = json.loads(items.read_text())
+    assert page_rules(tmp_path, "HR.problems(doc)", doc=doc) == []
+    for broken in (None, 7, "profile"):
+        doc["rubric"]["dimensions"][0] = broken
+        assert "The rubric is not the three dimensions." in page_rules(
+            tmp_path, "HR.problems(doc)", doc=doc)
 
 
 def test_the_command_line_draws_and_analyses(tmp_path, capsys):
