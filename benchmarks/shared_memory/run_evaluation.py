@@ -671,6 +671,18 @@ def build_arg_parser() -> argparse.ArgumentParser:
              "paired.",
     )
     parser.add_argument(
+        "--kernel-sessions",
+        choices=("on", "off"),
+        default="on",
+        help=(
+            "on (the default): every kernel trial, v1 and v2, runs in a "
+            "kernel session the harness opens for its user, so the "
+            "kernel binds each request to that user (AIOS Subtask 20b, "
+            "G6). off: without one, for the check that sessions move no "
+            "number. Recorded in the results' run_settings."
+        ),
+    )
+    parser.add_argument(
         "--no-recency",
         action="store_true",
         help=(
@@ -736,6 +748,7 @@ class EvaluationOrchestrator:
         fault_seed: int | None = None,
         ablate: list | None = None,
         variants: list | None = None,
+        kernel_sessions: bool = True,
     ):
         # Subtask 19: every user's variants fixed (--variants), H their
         # number.
@@ -764,6 +777,8 @@ class EvaluationOrchestrator:
         # Subtask 18 (AIOS docs/STRESS_DIMENSIONS.md): the stress levels.
         self.agents, self.concurrency = agents, concurrency
         self.load, self.fault = load, fault
+        # Every kernel trial in a kernel session (AIOS Subtask 20b, G6).
+        self.kernel_sessions = kernel_sessions
         self.fault_seed = (DEFAULT_FAULT_SEED if fault_seed is None
                            else fault_seed)
         stressed = (agents != 4 or concurrency != "sequential" or load != 1
@@ -1277,10 +1292,13 @@ class EvaluationOrchestrator:
         return self.run_id or (run_id if isinstance(run_id, str) else None)
 
     def _run_settings(self) -> dict:
-        """What a v2 results file records about the run's settings."""
+        """What a results file records about the run's settings: whether
+        its kernel trials ran in kernel sessions, and for v2 the rest."""
+        sessions = {"kernel_sessions": getattr(self, "kernel_sessions",
+                                               True)}
         if not getattr(self, "v2", False):
-            return {}
-        return {"benchmark": "v2", "control": self.control,
+            return sessions
+        return {**sessions, "benchmark": "v2", "control": self.control,
                 "ablation": getattr(self, "ablation", {}),
                 "recency": self.recency, "preflight": self.preflight,
                 "stress": {
@@ -1586,7 +1604,10 @@ class EvaluationOrchestrator:
         condition_results = []
 
         for method_name in methods_to_run:
-            pipeline = MethodPipeline(method=method_name, assistant_llms=self.assistant_llms)
+            pipeline = MethodPipeline(
+                method=method_name, assistant_llms=self.assistant_llms,
+                kernel_sessions=getattr(self, "kernel_sessions", True),
+            )
             logger.info("Running method '%s'.", method_name)
 
             trials: list[TrialResult] = []
@@ -1766,6 +1787,7 @@ def main():
         fault_seed=args.fault_seed,
         ablate=args.ablate,
         variants=args.variants,
+        kernel_sessions=args.kernel_sessions == "on",
     )
 
     experiment = orchestrator.run()
