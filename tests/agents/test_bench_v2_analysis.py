@@ -843,7 +843,8 @@ def test_the_readings_reach_the_report_and_the_json(tmp_path):
     assert set(extra) == {"forgets", "supersession",
                           "backend_invalidations", "writes_without_fact",
                           "exposure",
-                          "carriers", "stored_carriers", "misses", "slots",
+                          "carriers", "private_values", "barrier_waits",
+                          "stored_carriers", "misses", "slots",
                           "earlier_answers", "integration_blocks",
                           "integration_base_rows"}
     # A probe type with no failure in a cell has no misses row.
@@ -905,6 +906,11 @@ def test_the_readings_reach_the_report_and_the_json(tmp_path):
          ["probe", "n", "passed", "exposed", "passed_exposed"]),
         ("carriers", "Deletion failures by carrier",
          ["carrier", "failures"]),
+        ("private_values", "Private values in other rows (G3)",
+         ["trials", "recorded", "trials_with_rows", "rows",
+          "shared_rows"]),
+        ("barrier_waits", "Waits on the write barrier (G11)",
+         ["trials", "waits", "timeouts", "trials_with_timeout"]),
         ("stored_carriers", "Deletion probes by what the store kept",
          ["stored", "failures", "passes"]),
         ("misses", "Failures: where the expected value was",
@@ -964,6 +970,15 @@ def test_the_readings_reach_the_report_and_the_json(tmp_path):
             "`block, no row`: the block text held it but no row did",
             "`answer only`: the block text did not hold it (only the "
             "answer did)"],
+        "private_values": [
+            "Stored rows, of any agent, carrying a private statement's "
+            "value or alias other than that statement's own rows",
+            "`recorded`: trials that recorded the measure",
+            "`shared_rows`: those marked shared, readable by every agent "
+            "of the user."],
+        "barrier_waits": [
+            "Every read's wait on the write barrier (v1: the chat's "
+            "injection; v2: each probe's) and those that timed out"],
         "stored_carriers": [
             "The sources of the rows that still held the revoked value "
             "after the history, right before the probes "

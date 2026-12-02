@@ -1472,6 +1472,7 @@ class EvaluationOrchestrator:
             **base, **common,
             reappeared_memory_ids=history.reappeared_ids(outcome),
             revoked_value_rows=history.revoked_value_rows(user, outcome),
+            private_value_rows=history.private_value_rows(user, outcome),
             retired_rows=history.retired_rows(user, outcome),
             backend_invalidated_rows=history.backend_invalidated_rows(
                 outcome),

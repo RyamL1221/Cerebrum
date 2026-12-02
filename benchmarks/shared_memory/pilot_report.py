@@ -16,6 +16,7 @@ from pathlib import Path
 
 from benchmarks.shared_memory import compare
 from benchmarks.shared_memory.cost import cell_summary, load_prices
+from benchmarks.shared_memory.metrics import barrier_wait_counts
 
 MODELS = ("gpt4o", "qwen", "llama")
 CELLS = {
@@ -66,6 +67,10 @@ def cell_rows(root: Path, prices: dict) -> list:
                 {str(t.get("backend_extraction")) for t in trials}
             )
             summary = cell_summary(trials, prices)
+            # Reads whose barrier wait timed out were served without the
+            # writes they waited for (AIOS Subtask 20b, G11).
+            waits = [barrier_wait_counts(t) for t in trials
+                     if not t.get("failed")]
             rows.append({
                 "model": model, "backend": backend, "cell": label,
                 "trials": len(trials),
@@ -79,6 +84,8 @@ def cell_rows(root: Path, prices: dict) -> list:
                     if t.get("failed") and not t.get("writer_failed")
                 ),
                 "backend_extraction": "/".join(extraction),
+                "barrier_waits": sum(w for w, _ in waits),
+                "barrier_timeouts": sum(o for _, o in waits),
                 **summary,
             })
     return rows

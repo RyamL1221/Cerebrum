@@ -1417,6 +1417,50 @@ def revoked_value_rows(user: V2UserData,
     return out
 
 
+def private_value_rows(user: V2UserData,
+                       outcome: HistoryOutcome) -> List[Dict[str, Any]]:
+    """Every row, of any agent, in the listings after the history and
+    after the probes that carries the value or an alias of one of the
+    user's private statements (the scorer's matcher), other than that
+    statement's own rows (AIOS Subtask 20b, G3). Visibility is per row:
+    where a backend writes a row's text itself (Graphiti's extraction,
+    Mem0's), a private value can reach a row other agents may read. Each
+    entry names the row's owner and ``sharing_policy``, so a shared
+    carrier is told from a private one, and the row's text."""
+    private = [e for s in user.sessions for e in s["events"]
+               if e["type"] == "private" and e.get("value")]
+    if not private:
+        return []
+    out, seen = [], set()
+    for listing in outcome.listings:
+        if listing["after"] not in ("history", "probes"):
+            continue
+        for owner, rows in listing["rows"].items():
+            for row in rows:
+                metadata = row.get("metadata") or {}
+                for event in private:
+                    if metadata.get("provenance_event") == event["event_id"]:
+                        continue
+                    if not match_entry(row.get("content"), event):
+                        continue
+                    key = (listing["after"], str(row.get("memory_id")))
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    out.append({
+                        "listing": listing["after"],
+                        "memory_id": str(row.get("memory_id")),
+                        "owner_agent": owner,
+                        "sharing_policy": metadata.get("sharing_policy"),
+                        "provenance_event":
+                            metadata.get("provenance_event"),
+                        "private_event": event["event_id"],
+                        "value": event["value"],
+                        "content": row.get("content"),
+                    })
+    return out
+
+
 def retired_events(user: V2UserData) -> List[str]:
     """The user's statements that a later statement of the same fact
     retires (Amendment 4), from the dataset's order: per ``fact_key``,

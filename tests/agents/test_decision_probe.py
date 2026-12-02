@@ -637,7 +637,18 @@ def test_the_v2_analysis_reproduces_the_recorded_decision_runs(tmp_path,
     ba.main([str(tmp_path / run), "--no-criteria",
              "--markdown", str(out / "analysis.md"),
              "--json", str(out / "analysis.json")])
-    assert ((out / "analysis.md").read_text()
-            == (RESULTS / run / "analysis.md").read_text())
-    assert same(json.loads((out / "analysis.json").read_text()),
+    # The two readings of AIOS Subtask 20b (G3, G11) postdate these
+    # runs, whose committed analyses lack them: set aside, everything
+    # else must match.
+    rendered = (out / "analysis.md").read_text()
+    for title in ("Private values in other rows (G3)",
+                  "Waits on the write barrier (G11)"):
+        start = rendered.index(f"\n## {title}\n")
+        end = rendered.index("\n## ", start + 1)
+        rendered = rendered[:start] + rendered[end:]
+    assert rendered == (RESULTS / run / "analysis.md").read_text()
+    produced = json.loads((out / "analysis.json").read_text())
+    for name in ("private_values", "barrier_waits"):
+        produced["readings"].pop(name)
+    assert same(produced,
                 json.loads((RESULTS / run / "analysis.json").read_text()))
