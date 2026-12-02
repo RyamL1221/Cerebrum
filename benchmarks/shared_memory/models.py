@@ -598,6 +598,9 @@ class TrialResult(BaseModel):
     deleted_memory_ids: List[str] = []
     reappeared_memory_ids: List[str] = []
     revoked_value_rows: List[Dict[str, Any]] = []
+    # AIOS Subtask 20b, G3: stored rows, of any agent, carrying a private
+    # statement's value, other than its own rows (history.private_value_rows).
+    private_value_rows: List[Dict[str, Any]] = []
     # Amendment 4: the rows of earlier statements (retired by the
     # dataset's order) in the listing after the history, with the mark
     # each carries (``superseded_by``; None when unmarked).

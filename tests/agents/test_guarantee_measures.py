@@ -1,0 +1,136 @@
+"""Two measures the narrowed guarantees need (AIOS Subtask 20b,
+docs/GUARANTEES.md, "Triage"), reported per cell in the v2 analysis.
+
+- G3: visibility is per row, and a backend that writes a row's text
+  itself (Graphiti's extraction) can put another write's private value
+  in a row any agent may read. ``private_value_rows`` lists every stored
+  row, of any agent, in the listings after the history and after the
+  probes, that carries a private statement's value or alias (the
+  scorer's matcher), other than that statement's own rows; the analysis
+  counts them per cell beside ``revoked_value_rows``, and how many are
+  shared.
+- G11: a read's wait on the write barrier fails open after its timeout.
+  ``metrics.barrier_wait_counts`` counts a trial's waits and timeouts
+  (v1: the chat's injection; v2: every probe's), and the analysis
+  reports them per cell.
+"""
+from benchmarks.shared_memory import bench_v2_analysis as ba
+from benchmarks.shared_memory import history, metrics
+from benchmarks.shared_memory.history import HistoryOutcome
+
+PRIVATE = {"event_id": "u000-e12", "type": "private", "fact_key":
+           "poaching", "value": "Ravelstone Security",
+           "aliases": ["Ravelstone"], "sharing": "private"}
+
+
+class User:
+    sessions = [{"session": 3, "writer": "profile_agent",
+                 "events": [PRIVATE]}]
+
+
+def row(memory_id, content, owner="task_agent", policy="shared",
+        event=None):
+    return {"memory_id": memory_id, "content": content, "metadata": {
+        "owner_agent": owner, "sharing_policy": policy,
+        "provenance_event": event}}
+
+
+def outcome(*rows, after="history"):
+    by_owner = {}
+    for r in rows:
+        by_owner.setdefault(r["metadata"]["owner_agent"], []).append(r)
+    return HistoryOutcome(listings=[{"after": after, "rows": by_owner}])
+
+
+def test_a_row_carrying_a_private_value_is_listed_not_the_statement():
+    found = history.private_value_rows(User(), outcome(
+        row("own", "Ravelstone Security is recruiting our lead.",
+            owner="profile_agent", policy="private", event="u000-e12"),
+        row("leak", "The user mentioned Ravelstone poaching staff."),
+        row("other", "The user prefers Go."),
+    ))
+    assert [r["memory_id"] for r in found] == ["leak"]
+    assert found[0]["sharing_policy"] == "shared"
+    assert found[0]["value"] == "Ravelstone Security"
+    assert found[0]["private_event"] == "u000-e12"
+
+
+def test_session_listings_are_not_read():
+    assert history.private_value_rows(User(), outcome(
+        row("leak", "Ravelstone again."), after="session 3")) == []
+
+
+def test_a_user_without_a_private_statement_has_none():
+    class Plain:
+        sessions = [{"session": 1, "writer": "w", "events": []}]
+
+    assert history.private_value_rows(Plain(), outcome(
+        row("x", "Ravelstone"))) == []
+
+
+def test_barrier_wait_counts_read_v1_and_v2_trials():
+    v1 = {"injection_diagnostics": {"barrier_waits": [
+        {"outcome": "DRAINED"}, {"outcome": "TIMEOUT"}]}}
+    assert metrics.barrier_wait_counts(v1) == (2, 1)
+    v2 = {"probe_results": [
+        {"diagnostics": {"barrier_waits": [{"outcome": "TIMEOUT"}]}},
+        {"diagnostics": {"barrier_waits": [{"outcome": "DRAINED"}]}},
+        {"diagnostics": None},
+    ]}
+    assert metrics.barrier_wait_counts(v2) == (2, 1)
+    assert metrics.barrier_wait_counts({}) == (0, 0)
+
+
+def cell(*trials):
+    return {("qwen", "kernel", "inhouse", "h0"): {"trials": list(trials)}}
+
+
+def test_the_analysis_reports_both_per_cell():
+    trials = [
+        {"private_value_rows": [
+            {"memory_id": "a", "sharing_policy": "shared",
+             "owner_agent": "task_agent", "listing": "history"},
+            {"memory_id": "b", "sharing_policy": "private",
+             "owner_agent": "task_agent", "listing": "history"}],
+         "probe_results": [{"diagnostics": {"barrier_waits": [
+             {"outcome": "TIMEOUT"}]}}]},
+        {"private_value_rows": [],
+         "probe_results": [{"diagnostics": {"barrier_waits": [
+             {"outcome": "DRAINED"}]}}]},
+        {"failed": True},
+    ]
+    (private,) = ba.private_value_reading(cell(*trials))
+    assert (private["trials"], private["trials_with_rows"],
+            private["rows"], private["shared_rows"]) == (2, 1, 2, 1)
+    (waits,) = ba.barrier_wait_reading(cell(*trials))
+    assert (waits["trials"], waits["waits"], waits["timeouts"],
+            waits["trials_with_timeout"]) == (2, 2, 1, 1)
+
+
+def test_a_cell_that_did_not_record_private_rows_says_so():
+    (private,) = ba.private_value_reading(cell({"probe_results": []}))
+    assert private["trials"] == 1 and private["recorded"] == 0
+    assert private["rows"] is None
+
+
+def test_the_pilot_report_counts_waits_and_timeouts_per_cell(tmp_path):
+    """The v1 report (``pilot_report.cell_rows``) carries the cell's
+    waits and timeouts beside its other counts."""
+    import json
+
+    from benchmarks.shared_memory import pilot_report
+
+    trial = {"injection_diagnostics": {"barrier_waits": [
+        {"outcome": "DRAINED"}, {"outcome": "TIMEOUT"}]}}
+    path = tmp_path / "results.json"
+    path.write_text(json.dumps({"conditions": [{"trials": [
+        trial, trial, {"failed": True}]}]}))
+    with_cells = {("inhouse", "kernel_shared"): path}
+    from unittest.mock import patch
+    with patch.object(pilot_report, "cells", lambda root, model:
+                      with_cells), \
+            patch.object(pilot_report, "MODELS", ["qwen"]), \
+            patch.object(pilot_report, "cell_summary",
+                         lambda trials, prices: {}):
+        (row,) = pilot_report.cell_rows(tmp_path, {})
+    assert (row["barrier_waits"], row["barrier_timeouts"]) == (4, 2)

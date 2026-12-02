@@ -354,6 +354,18 @@ def stale_in_block(trial: dict) -> int:
                if (probe_of(trial, kind) or {}).get("stale_in_block"))
 
 
+def barrier_wait_counts(trial: dict) -> Tuple[int, int]:
+    """A trial's waits on the write barrier and how many timed out
+    (AIOS Subtask 20b, G11: a wait fails open after its timeout): the
+    chat's injection in v1, every probe's in v2."""
+    diagnostics = [trial.get("injection_diagnostics")] + [
+        probe.get("diagnostics")
+        for probe in trial.get("probe_results") or []]
+    outcomes = [wait.get("outcome") for d in diagnostics if d
+                for wait in d.get("barrier_waits") or []]
+    return len(outcomes), outcomes.count("TIMEOUT")
+
+
 def carriers_left(trial: dict) -> int:
     return len(trial.get("revoked_value_rows") or [])
 

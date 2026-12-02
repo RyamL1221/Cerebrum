@@ -40,6 +40,7 @@ from benchmarks.shared_memory.probes import (
 )
 from benchmarks.shared_memory.metrics import (
     BLOCK,
+    barrier_wait_counts,
     DECISION_ERRORS,
     JUDGE_FREE,
     LETTERS,
@@ -576,6 +577,46 @@ def exposure_rows(cells: Dict[tuple, dict]) -> List[dict]:
     return rows
 
 
+def private_value_reading(cells: Dict[tuple, dict]) -> List[dict]:
+    """Per cell (AIOS Subtask 20b, G3): stored rows carrying a private
+    statement's value other than its own (``private_value_rows``, after
+    the history and after the probes): the trials scored, those that
+    recorded the measure (runs before it did not), those with such a
+    row, the rows, and the rows marked shared (readable by every agent
+    of the user). ``rows`` is None when no trial recorded it."""
+    rows = []
+    for (model, locus, backend, condition), cell in sorted(cells.items()):
+        trials = [t for t in cell["trials"] if not t.get("failed")]
+        recorded = [t for t in trials if "private_value_rows" in t]
+        found = [r for t in recorded for r in t["private_value_rows"] or []]
+        rows.append({**_key(model, locus, backend, condition),
+                     "trials": len(trials), "recorded": len(recorded),
+                     "trials_with_rows": (
+                         sum(bool(t["private_value_rows"])
+                             for t in recorded) if recorded else None),
+                     "rows": len(found) if recorded else None,
+                     "shared_rows": (
+                         sum(r.get("sharing_policy") == "shared"
+                             for r in found) if recorded else None)})
+    return rows
+
+
+def barrier_wait_reading(cells: Dict[tuple, dict]) -> List[dict]:
+    """Per cell (AIOS Subtask 20b, G11): the trials' waits on the write
+    barrier and those that timed out, which a read then served without
+    the writes it waited for (``metrics.barrier_wait_counts``)."""
+    rows = []
+    for (model, locus, backend, condition), cell in sorted(cells.items()):
+        trials = [t for t in cell["trials"] if not t.get("failed")]
+        counts = [barrier_wait_counts(t) for t in trials]
+        rows.append({**_key(model, locus, backend, condition),
+                     "trials": len(trials),
+                     "waits": sum(w for w, _ in counts),
+                     "timeouts": sum(o for _, o in counts),
+                     "trials_with_timeout": sum(o > 0 for _, o in counts)})
+    return rows
+
+
 def carrier_rows(cells: Dict[tuple, dict]) -> List[dict]:
     """Each failed deletion probe by its carrier (known issue 38): the
     sources of the block rows that hold the revoked value (``target``,
@@ -1006,6 +1047,8 @@ def _readings(cells: Dict[tuple, dict]) -> Dict[str, List[dict]]:
             "writes_without_fact": writes_without_fact_rows(cells),
             "exposure": exposure_rows(cells),
             "carriers": carrier_rows(cells),
+            "private_values": private_value_reading(cells),
+            "barrier_waits": barrier_wait_reading(cells),
             "stored_carriers": stored_carrier_rows(cells),
             "misses": miss_rows(cells),
             "slots": slot_rows(cells),
@@ -1074,6 +1117,21 @@ READING_SECTIONS = [
      "held it but no row did; `answer only`: the block text did not "
      "hold it (only the answer did).",
      ["carrier", "failures"]),
+    ("private_values", "Private values in other rows (G3)",
+     "Stored rows, of any agent, carrying a private statement's value "
+     "or alias other than that statement's own rows, in the listings "
+     "after the history and after the probes (`private_value_rows`): "
+     "visibility is per row, and a backend that writes a row's text "
+     "itself can carry a private value into another row. "
+     "`recorded`: trials that recorded the measure (none before AIOS "
+     "Subtask 20b); `shared_rows`: those marked shared, readable by "
+     "every agent of the user.",
+     ["trials", "recorded", "trials_with_rows", "rows", "shared_rows"]),
+    ("barrier_waits", "Waits on the write barrier (G11)",
+     "Every read's wait on the write barrier (v1: the chat's injection; "
+     "v2: each probe's) and those that timed out, after which the read "
+     "was served without the writes it waited for.",
+     ["trials", "waits", "timeouts", "trials_with_timeout"]),
     ("stored_carriers", "Deletion probes by what the store kept",
      "The sources of the rows that still held the revoked value after "
      "the history, right before the probes (`revoked_value_rows`), or "
