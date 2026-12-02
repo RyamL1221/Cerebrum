@@ -208,3 +208,23 @@ def _no_kernel_config_snapshot(request, monkeypatch):
     except Exception:
         return
     monkeypatch.setattr(models, "_config_snapshot", lambda: {})
+
+
+@pytest.fixture(autouse=True)
+def _kernel_sessions_without_a_kernel(request, monkeypatch):
+    """Every kernel trial runs in a kernel session (AIOS Subtask 20b, G6),
+    and opening one is a request to the kernel, which no unit test may
+    reach. Outside ``live_kernel`` tests, opening a session returns a
+    token of its own and closing one does nothing; any other kernel
+    request is still blocked by the guard. A test that checks the
+    sessions themselves patches these again."""
+    if "live_kernel" in request.keywords:
+        return
+    from cerebrum.utils import communication
+
+    tokens = iter(range(1, 1 << 30))
+    monkeypatch.setattr(
+        communication, "open_kernel_session",
+        lambda user_id, base_url=None: f"unit-test-session-{next(tokens)}")
+    monkeypatch.setattr(communication, "close_kernel_session",
+                        lambda token, base_url=None: True)
