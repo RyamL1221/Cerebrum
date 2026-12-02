@@ -10,6 +10,7 @@ The pipeline captures injection diagnostics from the kernel response
 by intercepting create_memory calls from the harness side.
 """
 
+import contextlib
 import logging
 import time
 import json
@@ -841,12 +842,20 @@ class MethodPipeline:
             is accepted with a warning).
         top_k: Number of chunks to retrieve for ``vanilla_rag``
             (default 3).
+        kernel_sessions: Run every kernel trial, v1 and v2, in a kernel
+            session the harness opens for the trial's user, so the
+            kernel binds each request to that user (AIOS Subtask 20b,
+            G6: every kernel cell of the grid). False runs them without
+            one (the check that sessions move no number).
     """
 
-    def __init__(self, method: str, top_k: int = 3, assistant_llms: list | None = None):
+    def __init__(self, method: str, top_k: int = 3,
+                 assistant_llms: list | None = None,
+                 kernel_sessions: bool = True):
         self.method = canonical_condition(method)
         self.top_k = top_k
         self.assistant_llms = assistant_llms
+        self.kernel_sessions = kernel_sessions
         # Long-lived native and replicated agents, built on the first
         # trial that needs them.
         self._native_agents: tuple | None = None
@@ -963,7 +972,8 @@ class MethodPipeline:
         if self.method == "kernel_shared":
             # The kernel binds every request to the user's kernel session
             # (Subtask 18, STRESS_DIMENSIONS.md, "wrong_user").
-            locus = history.KernelLocus(self.assistant_llms, sessions=True)
+            locus = history.KernelLocus(self.assistant_llms,
+                                        sessions=self.kernel_sessions)
             extraction = AgentPipeline._kernel_backend_extraction()
             version = AgentPipeline._kernel_pipeline_version()
             memory_backend = AgentPipeline._kernel_memory_backend()
@@ -1063,9 +1073,31 @@ class MethodPipeline:
         """
         scoped_trial = trial_data.model_copy(update={"user_id": method_user_id})
         pipeline = AgentPipeline(share_memory=True, assistant_llms=self.assistant_llms)
-        result = self._run_agent_pipeline(pipeline, scoped_trial)
+        with self._kernel_session(method_user_id):
+            result = self._run_agent_pipeline(pipeline, scoped_trial)
         result.method = "kernel_shared"
         return result
+
+    @contextlib.contextmanager
+    def _kernel_session(self, user_id: str):
+        """Run a v1 kernel trial in a kernel session of its user (opened
+        and closed around it), so every request its agents send carries
+        the token (``kernel_sessions``); a plain block when off."""
+        if not self.kernel_sessions:
+            yield None
+            return
+        from cerebrum.config.config_manager import config
+        from cerebrum.utils.communication import (
+            close_kernel_session, kernel_session, open_kernel_session,
+        )
+
+        url = config.get_kernel_url().rstrip("/")
+        token = open_kernel_session(user_id, url)
+        try:
+            with kernel_session(token):
+                yield token
+        finally:
+            close_kernel_session(token, url)
 
     def _run_agent_pipeline(
         self, pipeline: "AgentPipeline", trial_data: SyntheticTrialData,
@@ -1277,7 +1309,8 @@ class MethodPipeline:
         """
         scoped_trial = trial_data.model_copy(update={"user_id": method_user_id})
         pipeline = AgentPipeline(share_memory=False, assistant_llms=self.assistant_llms)
-        result = self._run_agent_pipeline(pipeline, scoped_trial)
+        with self._kernel_session(method_user_id):
+            result = self._run_agent_pipeline(pipeline, scoped_trial)
         result.method = "kernel_private"
         return result
 
