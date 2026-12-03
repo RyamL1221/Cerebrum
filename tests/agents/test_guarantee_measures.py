@@ -205,3 +205,41 @@ def test_the_v2_trial_records_the_private_value_rows():
         and getattr(node.func, "id", "") == "TrialResult"
         for kw in node.keywords if kw.arg == "private_value_rows"]
     assert recorded == ["history.private_value_rows(user, outcome)"]
+
+
+def test_only_rows_marked_shared_count_as_shared():
+    # A row with no sharing policy, or another, is not readable by every
+    # agent of the user (private is the default).
+    trials = [{"private_value_rows": [
+        {"memory_id": "a", "sharing_policy": "shared"},
+        {"memory_id": "b"},
+        {"memory_id": "c", "sharing_policy": ""}]}]
+    (private,) = ba.private_value_reading(cell(*trials))
+    assert (private["rows"], private["shared_rows"]) == (3, 1)
+
+
+def test_a_trial_that_found_no_row_has_still_recorded_the_measure():
+    (private,) = ba.private_value_reading(cell({"private_value_rows": []}))
+    assert private["recorded"] == 1
+    assert (private["trials_with_rows"], private["rows"],
+            private["shared_rows"]) == (0, 0, 0)
+
+
+def test_the_pilot_report_counts_the_waits_of_scored_trials_only(tmp_path):
+    import json
+    from unittest.mock import patch
+
+    from benchmarks.shared_memory import pilot_report
+
+    waits = {"injection_diagnostics": {"barrier_waits": [
+        {"outcome": "TIMEOUT"}]}}
+    path = tmp_path / "results.json"
+    path.write_text(json.dumps({"conditions": [{"trials": [
+        waits, {**waits, "failed": True}]}]}))
+    with patch.object(pilot_report, "cells", lambda root, model:
+                      {("inhouse", "kernel_shared"): path}), \
+            patch.object(pilot_report, "MODELS", ["qwen"]), \
+            patch.object(pilot_report, "cell_summary",
+                         lambda trials, prices: {}):
+        (row,) = pilot_report.cell_rows(tmp_path, {})
+    assert (row["barrier_waits"], row["barrier_timeouts"]) == (1, 1)
