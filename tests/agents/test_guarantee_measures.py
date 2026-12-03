@@ -81,6 +81,24 @@ def test_barrier_wait_counts_read_v1_and_v2_trials():
     assert metrics.barrier_wait_counts({}) == (0, 0)
 
 
+def test_a_v2_trial_counts_its_integration_probe_once_and_its_decisions():
+    # A v2 trial's injection_diagnostics are its integration probe's
+    # (run_evaluation), which is also among its probe results; its
+    # decision turns are reads too.
+    integration = {"barrier_waits": [{"outcome": "TIMEOUT"}]}
+    v2 = {
+        "injection_diagnostics": integration,
+        "probe_results": [
+            {"type": "recall", "diagnostics": {"barrier_waits": [
+                {"outcome": "DRAINED"}]}},
+            {"type": "integration", "diagnostics": integration},
+        ],
+        "decision_results": [{"diagnostics": {"barrier_waits": [
+            {"outcome": "DRAINED"}]}}],
+    }
+    assert metrics.barrier_wait_counts(v2) == (3, 1)
+
+
 def cell(*trials):
     return {("qwen", "kernel", "inhouse", "h0"): {"trials": list(trials)}}
 

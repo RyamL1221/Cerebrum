@@ -978,7 +978,8 @@ def test_the_readings_reach_the_report_and_the_json(tmp_path):
             "of the user."],
         "barrier_waits": [
             "Every read's wait on the write barrier (v1: the chat's "
-            "injection; v2: each probe's) and those that timed out"],
+            "injection; v2: each probe's and each decision turn's) and "
+            "those that timed out"],
         "stored_carriers": [
             "The sources of the rows that still held the revoked value "
             "after the history, right before the probes "
