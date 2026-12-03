@@ -357,10 +357,14 @@ def stale_in_block(trial: dict) -> int:
 def barrier_wait_counts(trial: dict) -> Tuple[int, int]:
     """A trial's waits on the write barrier and how many timed out
     (AIOS Subtask 20b, G11: a wait fails open after its timeout): the
-    chat's injection in v1, every probe's in v2."""
-    diagnostics = [trial.get("injection_diagnostics")] + [
-        probe.get("diagnostics")
-        for probe in trial.get("probe_results") or []]
+    chat's injection in v1; in v2 every probe's and every decision
+    turn's. A v2 trial's ``injection_diagnostics`` are its integration
+    probe's, already among the probes, so they count only in v1."""
+    probes = trial.get("probe_results") or []
+    turns = probes + (trial.get("decision_results") or [])
+    diagnostics = [turn.get("diagnostics") for turn in turns]
+    if not probes:
+        diagnostics.append(trial.get("injection_diagnostics"))
     outcomes = [wait.get("outcome") for d in diagnostics if d
                 for wait in d.get("barrier_waits") or []]
     return len(outcomes), outcomes.count("TIMEOUT")

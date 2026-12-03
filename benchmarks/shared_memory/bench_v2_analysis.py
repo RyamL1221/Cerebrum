@@ -1129,7 +1129,7 @@ READING_SECTIONS = [
      ["trials", "recorded", "trials_with_rows", "rows", "shared_rows"]),
     ("barrier_waits", "Waits on the write barrier (G11)",
      "Every read's wait on the write barrier (v1: the chat's injection; "
-     "v2: each probe's) and those that timed out, after which the read "
+     "v2: each probe's and each decision turn's) and those that timed out, after which the read "
      "was served without the writes it waited for.",
      ["trials", "waits", "timeouts", "trials_with_timeout"]),
     ("stored_carriers", "Deletion probes by what the store kept",
