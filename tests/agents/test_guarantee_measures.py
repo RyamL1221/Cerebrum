@@ -152,3 +152,56 @@ def test_the_pilot_report_counts_waits_and_timeouts_per_cell(tmp_path):
                          lambda trials, prices: {}):
         (row,) = pilot_report.cell_rows(tmp_path, {})
     assert (row["barrier_waits"], row["barrier_timeouts"]) == (4, 2)
+
+
+def test_the_listing_after_the_probes_is_read_too():
+    found = history.private_value_rows(User(), outcome(
+        row("late", "Ravelstone again."), after="probes"))
+    assert [(r["listing"], r["memory_id"]) for r in found] == [
+        ("probes", "late")]
+
+
+def test_a_row_carrying_two_private_values_is_listed_once():
+    second = {**PRIVATE, "event_id": "u000-e13", "value": "Kestrel",
+              "aliases": []}
+
+    class Two:
+        sessions = [{"session": 3, "writer": "profile_agent",
+                     "events": [PRIVATE, second]}]
+
+    found = history.private_value_rows(Two(), outcome(
+        row("both", "Ravelstone and Kestrel.")))
+    assert [r["memory_id"] for r in found] == ["both"]
+
+
+def test_only_private_statements_count():
+    shared = {**PRIVATE, "event_id": "u000-e02", "type": "add",
+              "sharing": "shared", "value": "Mattermost", "aliases": []}
+
+    class Mixed:
+        sessions = [{"session": 1, "writer": "profile_agent",
+                     "events": [shared, PRIVATE]}]
+
+    assert history.private_value_rows(Mixed(), outcome(
+        row("chat", "The team uses Mattermost."))) == []
+
+
+def test_a_trial_result_keeps_its_private_value_rows():
+    from benchmarks.shared_memory.models import TrialResult
+    assert "private_value_rows" in TrialResult.model_fields
+
+
+def test_the_v2_trial_records_the_private_value_rows():
+    # The v2 trial assembly records G3's rows from their own function,
+    # not another measure's (a source check: the assembly needs a kernel).
+    import ast
+    import inspect
+
+    from benchmarks.shared_memory import run_evaluation
+    tree = ast.parse(inspect.getsource(run_evaluation))
+    recorded = [
+        ast.unparse(kw.value) for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and getattr(node.func, "id", "") == "TrialResult"
+        for kw in node.keywords if kw.arg == "private_value_rows"]
+    assert recorded == ["history.private_value_rows(user, outcome)"]

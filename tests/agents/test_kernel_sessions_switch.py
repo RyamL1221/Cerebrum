@@ -111,3 +111,53 @@ def test_the_results_record_the_switch(tmp_path):
             condition=None, method="kernel_shared",
             kernel_sessions=value)
         assert orchestrator._run_settings()["kernel_sessions"] is value
+
+
+def test_a_v2_run_records_the_switch():
+    orchestrator = object.__new__(run_evaluation.EvaluationOrchestrator)
+    orchestrator.__dict__.update(v2=True, control=None, recency=True,
+                                 preflight=None, kernel_sessions=False)
+    assert orchestrator._run_settings()["kernel_sessions"] is False
+
+
+@pytest.mark.parametrize("value", ["on", "off"])
+def test_the_command_line_switch_reaches_the_orchestrator(value):
+    seen = {}
+
+    class Stop(Exception):
+        pass
+
+    def orchestrator(**kwargs):
+        seen.update(kwargs)
+        raise Stop
+
+    # The mode check asks the kernel; the switch is all this test reads.
+    with patch.object(run_evaluation, "EvaluationOrchestrator",
+                      orchestrator), \
+            patch.object(run_evaluation, "check_kernel_mode",
+                         lambda *args, **kwargs: None), \
+            patch("sys.argv", ["run_evaluation", "--kernel-sessions",
+                               value]):
+        with pytest.raises(Stop):
+            run_evaluation.main()
+    assert seen["kernel_sessions"] is (value == "on")
+
+
+@pytest.mark.parametrize("value", [True, False])
+def test_the_orchestrator_passes_the_switch_to_each_method(value, tmp_path):
+    seen = []
+
+    class Stop(Exception):
+        pass
+
+    def pipeline(**kwargs):
+        seen.append(kwargs.get("kernel_sessions"))
+        raise Stop
+
+    orchestrator = run_evaluation.EvaluationOrchestrator(
+        trials=1, output_dir=str(tmp_path), write_csv=False,
+        condition=None, method="kernel_shared", kernel_sessions=value)
+    with patch.object(run_evaluation, "MethodPipeline", pipeline):
+        with pytest.raises(Stop):
+            orchestrator._run_method()
+    assert seen == [value]
