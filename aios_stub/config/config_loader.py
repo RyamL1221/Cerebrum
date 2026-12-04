@@ -1,6 +1,6 @@
 """AIOS kernel config loader.
 
-Reads ``aios/config/config.yaml`` and provides typed dataclass interfaces for
+Reads ``aios_stub/config/config.yaml`` and provides typed dataclass interfaces for
 each configuration section. The ContextInjector imports ``get_config()`` at
 construction time to obtain the ``WriteBarrierConfig``.
 

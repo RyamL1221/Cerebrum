@@ -28,9 +28,9 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
-from aios.config.config_loader import get_config, KernelConfig, MemoryConfig, WriteBarrierConfig
-from aios.memory.mem0_provider import Mem0Provider
-from aios.memory.pending_writes_tracker import tracker, PendingWritesTracker
+from aios_stub.config.config_loader import get_config, KernelConfig, MemoryConfig, WriteBarrierConfig
+from aios_stub.memory.mem0_provider import Mem0Provider
+from aios_stub.memory.pending_writes_tracker import tracker, PendingWritesTracker
 
 logger = logging.getLogger(__name__)
 

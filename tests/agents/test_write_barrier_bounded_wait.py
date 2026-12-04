@@ -28,10 +28,10 @@ from typing import Any, Dict, List, Optional
 from hypothesis import given, settings, assume, HealthCheck
 from hypothesis import strategies as st
 
-from aios.config.config_loader import KernelConfig, MemoryConfig, WriteBarrierConfig
-from aios.memory.context_injector import ContextInjector
-from aios.memory.mem0_provider import Mem0Provider
-from aios.memory.pending_writes_tracker import PendingWritesTracker
+from aios_stub.config.config_loader import KernelConfig, MemoryConfig, WriteBarrierConfig
+from aios_stub.memory.context_injector import ContextInjector
+from aios_stub.memory.mem0_provider import Mem0Provider
+from aios_stub.memory.pending_writes_tracker import PendingWritesTracker
 
 
 # ---------------------------------------------------------------------------
@@ -237,7 +237,7 @@ def test_bounded_wait_property(indexing_latency_ms, num_writes, user_id):
     )
 
     # Set up log capture
-    ci_logger = logging.getLogger("aios.memory.context_injector")
+    ci_logger = logging.getLogger("aios_stub.memory.context_injector")
     capture = WarningCapture()
     ci_logger.addHandler(capture)
     ci_logger.setLevel(logging.WARNING)

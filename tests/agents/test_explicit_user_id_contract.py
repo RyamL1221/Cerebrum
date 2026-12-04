@@ -306,7 +306,7 @@ def test_context_injection_skips_without_user_id(user_a, user_b):
     """
     assume(user_a != user_b)
 
-    from aios.memory.context_injector import ContextInjector, InjectionResult
+    from aios_stub.memory.context_injector import ContextInjector, InjectionResult
 
     # Create a mock Mem0Provider that would return memories if called
     mock_provider = MagicMock()
@@ -380,7 +380,7 @@ def test_context_injection_scopes_to_explicit_user_id(user_a, user_b):
     """
     assume(user_a != user_b)
 
-    from aios.memory.context_injector import ContextInjector, InjectionResult
+    from aios_stub.memory.context_injector import ContextInjector, InjectionResult
 
     # The provider should only return user_a memories when called with user_a
     def mock_get_all_shared(user_id, calling_agent):
