@@ -2,7 +2,7 @@
 docs/HETEROGENEITY.md): the schedule, each variant against the reference
 agent in the kernel and native loci, the judge-free measures, and what
 trials record. The replicated locus is checked in a fresh interpreter
-(``_heterogeneity_checks.py``; known issue 18).
+(``_heterogeneity_checks.py``).
 """
 import json
 import subprocess

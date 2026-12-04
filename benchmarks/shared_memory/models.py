@@ -5,6 +5,7 @@ generation inputs, judge scores, per-trial results, and experiment-level
 aggregation output. No business logic — just data and validation.
 """
 
+import os
 import subprocess
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -14,6 +15,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 from benchmarks.shared_memory.conditions import locus_of
 from cerebrum.config.config_manager import config
+from cerebrum.utils import aios_checkout
 
 # Amendment 5 (Subtask 16; AIOS docs/BENCHMARK_V2.md): the memory
 # backends whose empty write is a lost memory, not a failed trial.
@@ -679,9 +681,34 @@ def _harness_commit() -> Optional[str]:
     return _git_commit(Path(__file__).resolve().parents[2])
 
 
+def _work_tree_top(directory: Path) -> bool:
+    """Whether ``directory`` is the top of a git work tree. ``git -C``
+    answers for any directory inside one, so a package copied into
+    another repository would report that repository's commit."""
+    try:
+        top = subprocess.run(
+            ["git", "-C", str(directory), "rev-parse", "--show-toplevel"],
+            capture_output=True, text=True, check=True,
+        ).stdout.strip()
+        return bool(top) and os.path.samefile(top, directory)
+    except (OSError, subprocess.CalledProcessError):
+        return False
+
+
 def _kernel_commit() -> Optional[str]:
-    """Return the sibling AIOS checkout's commit."""
-    return _git_commit(Path(__file__).resolve().parents[3] / "AIOS")
+    """Return the commit of the AIOS checkout whose ``aios`` package
+    this environment imports (``cerebrum/utils/aios_checkout.py``): the
+    code the scorer and the replicated agents run, and the checkout a
+    driver starts the kernel from. None when the environment imports no
+    kernel package, when ``AIOS_ROOT`` names another checkout, or when
+    the package is not at the top of a work tree of its own."""
+    try:
+        root = aios_checkout.aios_root()
+    except ImportError:
+        return None
+    if root is None or not _work_tree_top(root):
+        return None
+    return _git_commit(root)
 
 
 def _config_snapshot() -> dict:

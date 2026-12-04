@@ -12,7 +12,7 @@ def test_load_env_copies_the_neo4j_names_only(tmp_path, monkeypatch):
         "NEO4J_USER=from-file\n"
         "AZURE_API_KEY=not-a-real-key-0123456789\n"
         "# NEO4J_PASSWORD=commented-out\n")
-    monkeypatch.setattr(script, "AIOS_ROOT", tmp_path)
+    monkeypatch.setattr(script, "aios_root", lambda: tmp_path)
     for name in ("NEO4J_URI", "NEO4J_PASSWORD", "AZURE_API_KEY"):
         monkeypatch.setenv(name, "x")  # restored after the test
         monkeypatch.delenv(name)

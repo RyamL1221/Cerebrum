@@ -17,8 +17,8 @@ REPO = Path(__file__).resolve().parents[2]
 
 
 def test_replicated_agent_checks_in_a_fresh_interpreter():
-    """The agents import the kernel's aios package, which the aios/ stub
-    other test modules import would shadow in this process."""
+    """In a process of its own: the helper's first check reads what the
+    process has imported (no kernel manager, syscalls or server)."""
     result = subprocess.run(
         [sys.executable, "-m", "pytest", str(CHECKS), "-q",
          "-p", "no:cacheprovider", "-o", "python_files=_replicated_checks.py"],

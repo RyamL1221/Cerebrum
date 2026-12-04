@@ -2,9 +2,10 @@
 docs/HETEROGENEITY.md).
 
 Not collected by the suite: ``test_heterogeneity.py`` runs this file in
-a fresh interpreter, because the replicated agents import the kernel's
-``aios`` package, which this checkout's ``aios/`` stub would shadow
-(known issue 18).
+a fresh interpreter, as ``_replicated_checks.py`` is run. (Until AIOS
+Subtask 20d this checkout's development stub was a package named
+``aios`` that shadowed the kernel's, known issue 18; it is ``aios_stub``
+now.)
 """
 import json
 from contextlib import ExitStack

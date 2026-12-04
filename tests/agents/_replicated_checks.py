@@ -1,9 +1,11 @@
 """Replicated-logic agents (AIOS docs/REPLICATED_LOGIC.md).
 
 Not collected by the suite: ``test_replicated_agents.py`` runs this file
-in a fresh interpreter, because the replicated agents import the
-kernel's ``aios`` package, which this checkout's ``aios/`` stub (imported
-by other test modules) would shadow.
+in a fresh interpreter, because its first check reads what the process
+has imported (the library must run without the kernel's manager,
+syscalls and server), which other test modules would change. Until AIOS
+Subtask 20d the reason was this checkout's development stub, a package
+named ``aios`` that shadowed the kernel's; it is ``aios_stub`` now.
 """
 import json
 import sys

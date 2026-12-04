@@ -14,21 +14,36 @@ from pathlib import Path
 
 import pytest
 
+from cerebrum.utils import aios_checkout
 from cerebrum.utils.redact import (
     file_secret_configs,
     redact_report,
     secret_values,
 )
 
-DEFAULT_AIOS = Path(__file__).resolve().parents[3] / "AIOS"
+def _kernel_roots() -> list:
+    """The AIOS checkouts whose files may hold a key a test can print:
+    the one this environment imports the kernel's package from
+    (``aios_checkout.package_dir``) and ``AIOS_ROOT`` when it names
+    another directory. None of either: no file is read."""
+    roots = []
+    package = aios_checkout.package_dir()
+    if package is not None:
+        roots.append(package.parent)
+    wanted = os.environ.get("AIOS_ROOT")
+    if wanted and Path(wanted).resolve() not in [r.resolve() for r in roots]:
+        roots.append(Path(wanted))
+    return roots
 
 
 @lru_cache(maxsize=1)
 def _file_configs() -> tuple:
-    """The kernel checkout's ``.env`` and ``aios/config/config.yaml``
-    (``AIOS_ROOT``, default the sibling ``AIOS``), read once a
-    session."""
-    return file_secret_configs(os.environ.get("AIOS_ROOT") or DEFAULT_AIOS)
+    """The kernel checkout's ``.env`` and ``aios/config/config.yaml``,
+    read once a session."""
+    configs = ()
+    for root in _kernel_roots():
+        configs += file_secret_configs(root)
+    return configs
 
 
 def report_secrets() -> tuple:

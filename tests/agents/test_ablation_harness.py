@@ -4,7 +4,6 @@ ablation from ``--ablate`` and the old controls' aliases; the loci that
 can run each switch; what every trial records; the fixed variants of an
 ablation's condition; and a V4 consumer's own config on its chat
 request."""
-import importlib.util
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -13,7 +12,6 @@ import pytest
 from benchmarks.shared_memory import ablation, history, run_evaluation
 from benchmarks.shared_memory.ablation import (
     ALIASES,
-    ABLATION_PATH,
     kernel_problems,
     locus_problems,
     run_ablation,
@@ -27,19 +25,19 @@ V4 = {"k": 5, "relevance_threshold": 0.5, "max_memory_tokens": 1500}
 
 
 def test_the_switches_are_the_libraries_own():
-    """Loaded from the AIOS checkout by path, as the matcher is: one
-    definition for the kernel and the harness."""
-    spec = importlib.util.spec_from_file_location("_check", ABLATION_PATH)
-    library = importlib.util.module_from_spec(spec)
+    """Imported by name from the kernel's package, as the matcher is:
+    one definition for the kernel and the harness, the same objects
+    (since AIOS Subtask 20d; before, a second module loaded from the
+    AIOS checkout by file path)."""
     import sys
 
-    sys.modules["_check"] = library
-    try:
-        spec.loader.exec_module(library)
-    finally:
-        sys.modules.pop("_check", None)
-    assert ablation.SWITCHES == library.SWITCHES
-    assert ablation.ALIASES == library.ALIASES
+    import aios.memory.pipeline.ablation as library
+
+    for name in ("Ablation", "SWITCHES", "ALIASES", "parse_switch"):
+        assert getattr(ablation, name) is getattr(library, name), name
+    assert ablation.Ablation.__module__ == "aios.memory.pipeline.ablation"
+    assert not [name for name in sys.modules
+                if name.startswith("benchmarks.shared_memory._library")]
 
 
 def test_a_run_ablation_from_the_flag_and_an_aliased_control():

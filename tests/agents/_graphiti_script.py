@@ -19,11 +19,11 @@ import os
 import re
 import socket
 import uuid
-from pathlib import Path
 
 import pytest
 
-AIOS_ROOT = Path(__file__).resolve().parents[3] / "AIOS"
+from cerebrum.utils import aios_checkout
+
 # The prompt templates put the message between the tags on lines of
 # its own; capture it exactly, trailing spaces included.
 CURRENT = re.compile(
@@ -34,12 +34,23 @@ COUNT = re.compile(r"contains (\d+) entities")
 ENTITIES = re.compile(r"<ENTITIES>\s*(.*?)\s*</ENTITIES>", re.DOTALL)
 
 
+def aios_root():
+    """The AIOS checkout whose ``.env`` holds the Neo4j settings: the
+    one this environment imports the kernel's package from
+    (``cerebrum/utils/aios_checkout.py``), or None."""
+    try:
+        return aios_checkout.aios_root()
+    except ImportError:
+        return None
+
+
 def load_env() -> None:
     """NEO4J_* from AIOS/.env, without overriding the environment. No
     other line is copied: the file holds the Azure key too, which no
     test process needs (known issue 51)."""
-    path = AIOS_ROOT / ".env"
-    if not path.is_file():
+    root = aios_root()
+    path = root / ".env" if root else None
+    if path is None or not path.is_file():
         return
     for line in path.read_text().splitlines():
         if "=" in line and not line.lstrip().startswith("#"):
