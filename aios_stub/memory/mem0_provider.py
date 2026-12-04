@@ -17,7 +17,7 @@ from __future__ import annotations
 import logging
 from typing import Any, NamedTuple
 
-from aios.memory.pending_writes_tracker import tracker
+from aios_stub.memory.pending_writes_tracker import tracker
 
 logger = logging.getLogger(__name__)
 

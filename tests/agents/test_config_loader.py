@@ -1,4 +1,4 @@
-"""Tests for aios/config/config_loader.py — kernel config loading and write barrier settings.
+"""Tests for aios_stub/config/config_loader.py — kernel config loading and write barrier settings.
 
 Validates:
 - Config loads correctly from the YAML file
@@ -17,10 +17,10 @@ import sys
 import tempfile
 from pathlib import Path
 
-# Ensure the workspace root is on the path so aios package is importable
+# Ensure the workspace root is on the path so the aios_stub package is importable
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from aios.config.config_loader import (
+from aios_stub.config.config_loader import (
     KernelConfig,
     MemoryConfig,
     WriteBarrierConfig,
@@ -92,7 +92,7 @@ def test_kill_switch_should_invoke_barrier_returns_false():
     This test imports the should_invoke_barrier function and verifies the
     kill-switch short-circuits before any other logic.
     """
-    from aios.config.config_loader import WriteBarrierConfig
+    from aios_stub.config.config_loader import WriteBarrierConfig
 
     # A disabled config should cause any barrier check to short-circuit
     disabled_wb = WriteBarrierConfig(enabled=False, timeout_ms=2000, poll_interval_ms=25)
