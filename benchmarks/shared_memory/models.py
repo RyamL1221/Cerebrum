@@ -770,6 +770,12 @@ class ExperimentMetadata(BaseModel):
     config_snapshot: dict = Field(
         default_factory=lambda: _config_snapshot()
     )
+    # The Ollama server's version and the digest of each local model of
+    # the run (``local_models.snapshot``; AIOS Subtask 20d). Set by the
+    # orchestrator when it writes the file, never by a default: None in
+    # files written before, and a re-judged or re-validated file keeps
+    # its run's own.
+    local_models: Optional[dict] = None
 
 
 class ConditionResults(BaseModel):

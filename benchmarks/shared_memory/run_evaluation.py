@@ -78,6 +78,7 @@ from benchmarks.shared_memory.dataset import (
     with_agents,
 )
 from benchmarks.shared_memory import ablation as ablation_switches
+from benchmarks.shared_memory import local_models
 from benchmarks.shared_memory import stress
 from benchmarks.shared_memory import history
 from benchmarks.shared_memory import judge_free as judge_free_measures
@@ -1311,6 +1312,31 @@ class EvaluationOrchestrator:
                                           DEFAULT_FAULT_SEED),
                 }}
 
+    def _local_models(self, config_snapshot) -> dict:
+        """The Ollama server's version and the digest of each local
+        model of the run, for the results file (``local_models``; AIOS
+        Subtask 20d): the assistant, the judge when the run was judged,
+        and the kernel's embedding model and backend LLM. Called when
+        the file is written; a failure is recorded and logged, never
+        raised."""
+        try:
+            judge = self.judge.describe() if getattr(self, "judged", True) \
+                else {}
+            models = local_models.declared(
+                getattr(self, "assistant_llms", None),
+                judge.get("model") if isinstance(judge, dict) else None,
+                config_snapshot)
+            block = local_models.snapshot(
+                models, local_models.base_url(config_snapshot))
+        except Exception as e:
+            block = {"server": "ollama", "base_url": None,
+                     "ollama_version": None, "models": {},
+                     "error": f"{type(e).__name__}: {e}"[
+                         :local_models.MAX_ERROR]}
+        log = logger.warning if block.get("error") else logger.info
+        log("%s", local_models.summary(block))
+        return block
+
     def _run_loaded(self, pipeline, method_name: str) -> list:
         """The load mode (STRESS_DIMENSIONS.md): the cell's users run
         ``load`` at a time against one kernel, each in a copy of this
@@ -1579,6 +1605,7 @@ class EvaluationOrchestrator:
             run_settings=self._run_settings(),
             run_id=self._recorded_run_id(),
         )
+        metadata.local_models = self._local_models(metadata.config_snapshot)
 
         experiment = ExperimentResults(
             experiment_metadata=metadata,
@@ -1687,6 +1714,7 @@ class EvaluationOrchestrator:
             run_settings=self._run_settings(),
             run_id=self._recorded_run_id(),
         )
+        metadata.local_models = self._local_models(metadata.config_snapshot)
 
         experiment = ExperimentResults(
             experiment_metadata=metadata,
