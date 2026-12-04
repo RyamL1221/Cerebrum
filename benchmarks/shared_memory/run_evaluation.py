@@ -266,6 +266,14 @@ def expected_supersession(control: Optional[str]) -> str:
     return V2_SUPERSESSION
 
 
+def harness_library_version() -> str:
+    """``PIPELINE_VERSION`` of the memory library this harness imports
+    (the scorer's matcher and the replicated agents' pipeline)."""
+    from cerebrum.example.agents.replicated import library
+
+    return library.load().PIPELINE_VERSION
+
+
 def check_v2_settings(kernel_url: str, method: str,
                       recency: bool = True,
                       control: Optional[str] = None,
@@ -287,7 +295,12 @@ def check_v2_settings(kernel_url: str, method: str,
     (``ablation.run_ablation``: ``--ablate`` and an aliased
     ``--control``) in every switch, whatever the locus: a full-kernel
     cell refuses an ablated kernel. ``ablation`` None is read from
-    ``control`` alone."""
+    ``control`` alone.
+
+    Since Subtask 20d a kernel or replicated method needs the kernel's
+    ``pipeline_version`` to be the version of the library this harness
+    imports (``harness_library_version``), returned as
+    ``library_version``."""
     response = requests.get(f"{kernel_url}/memory/config", timeout=10)
     response.raise_for_status()
     body = response.json()
@@ -347,11 +360,28 @@ def check_v2_settings(kernel_url: str, method: str,
         ablation = ablation_switches.run_ablation((), control)
     problems += ablation_switches.kernel_problems(pipeline.get("ablate"),
                                                   ablation)
+    # Subtask 20d: the harness imports the memory library from its own
+    # environment (the scorer's matcher; a replicated agent's whole
+    # pipeline), and the kernel under test runs its own copy. In a
+    # kernel or replicated cell they must be one version: the matcher
+    # that decides what a forget removes is the one that scores it, and
+    # the locus contrast is of one library in two places. A native cell
+    # runs no library; both versions are recorded.
+    library_version = harness_library_version()
+    if locus_of(method) in ("kernel", "replicated") and \
+            body.get("pipeline_version") != library_version:
+        problems.append(
+            f"the kernel runs memory library "
+            f"{body.get('pipeline_version')!r}, this harness imports "
+            f"{library_version!r}: start the kernel from the checkout "
+            "this environment imports aios from "
+            "(cerebrum/utils/aios_checkout.py)")
     if problems:
         raise SystemExit("benchmark v2 pre-flight: " + "; ".join(problems))
     return {"pipeline": pipeline, "auto_inject": body.get("auto_inject"),
             "auto_extract": body.get("auto_extract"),
             "pipeline_version": body.get("pipeline_version"),
+            "library_version": library_version,
             "tombstones_path": body.get("tombstones_path"),
             "history_db_path": body.get("history_db_path")}
 

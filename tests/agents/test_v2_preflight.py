@@ -32,7 +32,8 @@ def kernel_config(auto_inject=True, auto_extract=False, provider="in-house",
                 "supersession": "exclude"}
     settings.update(pipeline)
     return {"pipeline": settings, "auto_inject": auto_inject,
-            "auto_extract": auto_extract, "pipeline_version": "v",
+            "auto_extract": auto_extract,
+            "pipeline_version": run_evaluation.harness_library_version(),
             "provider": provider, "tombstones_path": tombstones_path,
             "history_db_path": history_db_path}
 
@@ -299,3 +300,35 @@ def test_an_old_control_needs_its_ablation_on_the_kernel(control,
     with pytest.raises(SystemExit, match="ablate\\."):
         preflight(full, control=control)
     preflight(kernel_config(ablate=dict(switches)), control=control)
+
+
+def test_the_kernel_must_run_the_library_this_harness_imports():
+    """Since AIOS Subtask 20d the harness imports the memory library
+    from its environment, where before ``AIOS_ROOT`` named the kernel's
+    checkout. A kernel or replicated cell refuses a kernel of another
+    library version (another matcher would score what this one's forget
+    removes); a native cell runs no library and records both."""
+    import aios.memory.pipeline as library
+
+    ours = run_evaluation.harness_library_version()
+    assert ours == library.PIPELINE_VERSION
+    assert preflight(kernel_config())["library_version"] == ours
+    other = {**kernel_config(), "pipeline_version": "0123456789abcdef"}
+    with pytest.raises(SystemExit, match="memory library "
+                       "'0123456789abcdef', this harness imports"):
+        preflight(dict(other))
+    silent = {**kernel_config(), "pipeline_version": None}
+    with pytest.raises(SystemExit, match="memory library None"):
+        preflight(silent)
+    for method in REPLICATED_METHODS:
+        body = {**agent_config(), "pipeline_version": "0123456789abcdef"}
+        with pytest.raises(SystemExit, match="this harness imports"):
+            preflight(body, method=method)
+        assert preflight(agent_config(), method=method)[
+            "library_version"] == ours
+    for method in NATIVE_METHODS:
+        body = {**agent_config(), "pipeline_version": "0123456789abcdef"}
+        checked = preflight(body, method=method)
+        assert (checked["pipeline_version"], checked["library_version"]) \
+            == ("0123456789abcdef", ours)
+
