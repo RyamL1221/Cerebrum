@@ -2,9 +2,9 @@
 docs/ABLATION.md).
 
 The switches, their values and the old controls' aliases are the AIOS
-memory library's (``aios/memory/pipeline/ablation.py``), loaded from the
-AIOS checkout by file path, as the scorer loads the library's matcher
-(``probes.py``): the harness and the kernel read one definition.
+memory library's (``aios/memory/pipeline/ablation.py``), imported by
+name from the kernel's package, as the scorer imports the library's
+matcher (``probes.py``): the harness and the kernel read one definition.
 
 A run's ablation is a dict of the switches that differ from the full
 kernel (``{}`` for the full kernel): what ``--ablate`` and an aliased
@@ -12,38 +12,19 @@ kernel (``{}`` for the full kernel): what ``--ablate`` and an aliased
 ``/memory/config`` ``pipeline.ablate``, and what every ``TrialResult``
 records as ``ablation``.
 """
-import importlib.util
-import sys
 from typing import Any, Dict, Iterable, List, Optional
 
-from cerebrum.example.agents.replicated.library import aios_root
+from cerebrum.utils import aios_checkout
 
-ABLATION_PATH = (aios_root() / "aios" / "memory" / "pipeline"
-                 / "ablation.py")
-_MODULE = "benchmarks.shared_memory._library_ablation"
-
-
-def _library_ablation():
-    """The library's ablation module, loaded once from ``ABLATION_PATH``."""
-    if _MODULE in sys.modules:
-        return sys.modules[_MODULE]
-    spec = importlib.util.spec_from_file_location(_MODULE, ABLATION_PATH)
-    if spec is None or not ABLATION_PATH.is_file():
-        raise ImportError(
-            f"the memory library's ablation switches are not at "
-            f"{ABLATION_PATH}: set AIOS_ROOT to the AIOS checkout"
-        )
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[_MODULE] = module  # dataclasses resolves it by name
-    spec.loader.exec_module(module)
-    return module
-
-
-_library = _library_ablation()
-Ablation = _library.Ablation
-SWITCHES = _library.SWITCHES
-ALIASES = _library.ALIASES
-parse_switch = _library.parse_switch
+# The kernel's package, from the environment (cerebrum/utils/
+# aios_checkout.py); ``require`` first, as in probes.py.
+aios_checkout.require()
+from aios.memory.pipeline.ablation import (  # noqa: E402
+    ALIASES,
+    SWITCHES,
+    Ablation,
+    parse_switch,
+)
 
 # Where each locus implements a switch (ABLATION.md, "The mechanism"):
 # the kernel all of them; a replicated agent those of the library it

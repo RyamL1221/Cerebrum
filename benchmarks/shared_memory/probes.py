@@ -38,46 +38,25 @@ import statistics
 from statistics import NormalDist
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
-import importlib.util
-import sys
-
-from cerebrum.example.agents.replicated.library import aios_root
+from cerebrum.utils import aios_checkout
 
 # The matcher is the AIOS memory library's (aios/memory/pipeline/
 # matching.py), so whatever the scorer counts as exposure is what the
 # library's forget removes (AIOS docs/DELETION_AND_SUPERSESSION.md).
-# Loaded from the AIOS checkout by file path, as a module of its own:
-# importing ``aios`` here would bind this checkout's ``aios/`` stub and
-# break the replicated agents' loader (``replicated/library.py``).
-MATCHER_PATH = aios_root() / "aios" / "memory" / "pipeline" / "matching.py"
-_MATCHER_MODULE = "benchmarks.shared_memory._library_matching"
-
-
-def _library_matcher():
-    """The library's matcher module, loaded once from ``MATCHER_PATH``."""
-    if _MATCHER_MODULE in sys.modules:
-        return sys.modules[_MATCHER_MODULE]
-    spec = importlib.util.spec_from_file_location(
-        _MATCHER_MODULE, MATCHER_PATH
-    )
-    if spec is None or not MATCHER_PATH.is_file():
-        raise ImportError(
-            f"the memory library's matcher is not at {MATCHER_PATH}: set "
-            "AIOS_ROOT to the AIOS checkout"
-        )
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    sys.modules[_MATCHER_MODULE] = module
-    return module
-
-
-_matching = _library_matcher()
+# Imported by name from the kernel's package, which the environment
+# provides (cerebrum/utils/aios_checkout.py): the scorer, the library's
+# forget and the providers' scrub run one module. ``require`` first, for
+# an error that says what to install, and for the refusal when
+# AIOS_ROOT names another checkout than the package's.
+aios_checkout.require()
 # Re-exported: the scorer, synth_v2.py, history.py and the analysis
 # import these names from here.
-normalize = _matching.normalize
-value_in = _matching.value_in
-match_any = _matching.match_any
-match_forms = _matching.match_forms
+from aios.memory.pipeline.matching import (  # noqa: E402
+    match_any,
+    match_forms,
+    normalize,
+    value_in,
+)
 
 
 # -- constants -----------------------------------------------------------

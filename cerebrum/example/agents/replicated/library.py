@@ -1,40 +1,27 @@
-"""Import the kernel's memory pipeline library from the AIOS checkout.
+"""Import the kernel's memory pipeline library.
 
-The library is ``aios.memory.pipeline`` in the AIOS repo. This Cerebrum
-checkout has its own ``aios/`` package (a development stub some tests
-import), which shadows the kernel's when Python runs from the Cerebrum
-directory. So the kernel's package is imported from ``AIOS_ROOT``
-(default: the sibling ``AIOS`` checkout) before anything imports the
-stub; in the kernel's own environment it is already importable.
+The library is ``aios.memory.pipeline`` in the AIOS repo. A replicated
+agent links it as the kernel does: by importing the kernel's ``aios``
+package, which the environment provides (Cerebrum's venv installs the
+AIOS checkout as an editable install; ``cerebrum/utils/
+aios_checkout.py``). Nothing is loaded by a path: the agents, the
+benchmark's scorer and the kernel of that checkout run one copy of the
+library's source.
+
+Since AIOS Subtask 20d. Before, this module put a sibling ``AIOS``
+directory (``AIOS_ROOT``) first on ``sys.path`` for the import, because
+this checkout's own development stub was a package named ``aios`` too;
+the stub is ``aios_stub`` now.
 """
 import importlib
-import os
-import sys
-from pathlib import Path
 
-DEFAULT_ROOT = Path(__file__).resolve().parents[4].parent / "AIOS"
-
-
-def aios_root() -> Path:
-    return Path(os.environ.get("AIOS_ROOT") or DEFAULT_ROOT)
+from cerebrum.utils import aios_checkout
 
 
 def load():
-    """The ``aios.memory.pipeline`` module of the kernel."""
-    if "aios" not in sys.modules:
-        root = str(aios_root())
-        sys.path.insert(0, root)
-        try:
-            importlib.import_module("aios.memory.pipeline")
-        finally:
-            sys.path.remove(root)
-    try:
-        return importlib.import_module("aios.memory.pipeline")
-    except ImportError as e:
-        raise ImportError(
-            f"aios resolves to {sys.modules['aios'].__file__}, not the "
-            "kernel's package with aios.memory.pipeline: this process "
-            "imported the Cerebrum aios/ stub first. Set AIOS_ROOT to the "
-            "AIOS checkout and load the replicated agents before anything "
-            "imports aios."
-        ) from e
+    """The ``aios.memory.pipeline`` module of the kernel, imported by
+    name. Raises ``ImportError`` when the environment has no kernel
+    package, or when ``AIOS_ROOT`` names another checkout than the one
+    the package comes from."""
+    aios_checkout.require()
+    return importlib.import_module("aios.memory.pipeline")

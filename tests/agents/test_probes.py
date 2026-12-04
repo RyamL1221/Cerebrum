@@ -1032,17 +1032,19 @@ def test_summarize_reads_models_and_skips_unjudged_integration():
 def test_the_scorer_runs_the_library_matcher():
     """The scorer's matcher is the AIOS memory library's module
     (aios/memory/pipeline/matching.py), the code the library's forget
-    runs, loaded from the AIOS checkout: not a copy (AIOS
-    docs/DELETION_AND_SUPERSESSION.md, "The matcher, shared")."""
-    import inspect
-    from cerebrum.example.agents.replicated.library import aios_root
+    runs: the same function objects, imported by name from the kernel's
+    package, not a copy and not a second module loaded from a file path
+    (AIOS docs/DELETION_AND_SUPERSESSION.md, "The matcher, shared";
+    since AIOS Subtask 20d)."""
+    import sys
 
-    library_file = (aios_root() / "aios" / "memory" / "pipeline"
-                    / "matching.py").resolve()
+    import aios.memory.pipeline.matching as library
+
     for name in ("normalize", "value_in", "match_any", "match_forms"):
-        function = getattr(pr, name)
-        assert Path(inspect.getsourcefile(function)).resolve() \
-            == library_file, name
+        assert getattr(pr, name) is getattr(library, name), name
+    assert pr.normalize.__module__ == "aios.memory.pipeline.matching"
+    assert not [name for name in sys.modules
+                if name.startswith("benchmarks.shared_memory._library")]
 
 
 def test_match_forms_returns_the_first_form_found():

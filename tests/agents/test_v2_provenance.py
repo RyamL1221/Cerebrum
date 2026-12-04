@@ -7,8 +7,7 @@ conversation turn it stores, as the replicated and native assistants
 stamp the turns they store themselves. The kernel is mocked: at the
 agent module's ``llm_chat``, or at the SDK's HTTP ``post``. The
 replicated assistant's stamp is checked in ``_v2_replicated_checks.py``,
-which ``test_v2_writers.py`` runs in a fresh interpreter (known issue
-18).
+which ``test_v2_writers.py`` runs in a fresh interpreter.
 """
 from unittest.mock import MagicMock, patch
 

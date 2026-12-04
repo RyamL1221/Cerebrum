@@ -5,7 +5,7 @@ listings, deletes, session ages and conversation stamps. The kernel is
 mocked at the agents' module names; native in-house runs on a real
 Chroma store in a temporary directory with a fake embedder; native Mem0
 on a fake client. The replicated locus is checked in a fresh
-interpreter (``_v2_replicated_checks.py``; known issue 18).
+interpreter (``_v2_replicated_checks.py``).
 
 Amendment 4 (AIOS docs/DELETION_AND_SUPERSESSION.md): a revoke goes
 through the user's forget where the locus has one (kernel, replicated)
