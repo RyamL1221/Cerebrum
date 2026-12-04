@@ -36,14 +36,57 @@ seed, only to compare with earlier runs). The settings ride on the model
 entry (`--assistant-model` is required) because the kernel's `/query`
 handler drops `LLMQuery.temperature`; the judge keeps its own settings.
 Results record the requested decoding in `experiment_metadata.decoding`
-and the applied one per trial in `decoding`. Ollama models are then
-deterministic; Azure GPT-4o treats the seed as best effort and still
-varies.
+and the applied one per trial in `decoding`. Ollama models then decode
+greedily, but their answers are not byte-reproducible between runs: a
+few answers to one prompt differ in wording from run to run (8 of 180
+and 4 of 210 in two recorded pairs, with no pass and no decision letter
+changed; AIOS `docs/MODELS.md`). Azure GPT-4o treats the seed as best
+effort and still varies.
 
 Writers validate their extraction against the profile / task schema and
 retry twice; a writer that still fails stores nothing, and its trial is
 recorded with `writer_failed` and not scored. The judge retries three
 times, then fails the trial (no keyword-only scores).
+
+## Setup: the kernel's package (AIOS Subtask 20d)
+
+The scorer's matcher, the ablation switches and the replicated agents
+import the kernel's memory library by name, `aios.memory.pipeline`. The
+venv provides it as an editable install of the AIOS checkout:
+
+```bash
+python3.11 -m venv .venv
+.venv/bin/python -m pip install --no-deps -r requirements-lock.txt
+.venv/bin/python -m pip install --no-deps -e .
+.venv/bin/python -m pip install --no-deps -e ../AIOS
+```
+
+`requirements-lock.txt` is every package of the venv the recorded runs
+used, at its version (`tests/agents/test_requirements_lock.py`).
+`cerebrum/utils/aios_checkout.py` is the one place that names the AIOS
+checkout's directory (for its `.env`, its config and its commit): the
+directory holding the imported package. `AIOS_ROOT` selects nothing; a
+driver exports it as the checkout its kernel runs from, and the harness
+refuses to run when the package it imports is another checkout's. This
+checkout's development stub of kernel code is `aios_stub/` (it was
+`aios/`, and shadowed the kernel's package).
+
+## Provenance of a run
+
+Every results file's `experiment_metadata` records the harness's and
+the kernel checkout's commits (`git_commit`, `kernel_git_commit`), the
+kernel's memory settings and library version (`config_snapshot`), and,
+since AIOS Subtask 20d, `local_models`: the Ollama server's version and
+the digest of each Ollama model of the run (assistant, embedding,
+judge and backend LLM when local), read when the file is written. It
+never fails a run: a server that cannot be asked is recorded as an
+`error`. A benchmark-v2 run's `run_settings.preflight` also records
+`library_version`, the library this harness imports, which a kernel or
+replicated cell requires to equal the kernel's.
+
+`bench_v2_compare.py` compares two runs of the v2 driver probe by
+probe: blocks, injected rows, outcomes and decision letters, with
+answers that differ only in wording counted apart.
 
 ## Run Commands
 
