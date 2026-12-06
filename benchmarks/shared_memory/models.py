@@ -700,8 +700,11 @@ def _kernel_commit() -> Optional[str]:
     this environment imports (``cerebrum/utils/aios_checkout.py``): the
     code the scorer and the replicated agents run, and the checkout a
     driver starts the kernel from. None when the environment imports no
-    kernel package, when ``AIOS_ROOT`` names another checkout, or when
-    the package is not at the top of a work tree of its own."""
+    kernel package (whatever ``AIOS_ROOT`` says), when ``AIOS_ROOT``
+    names another checkout, or when the package is not at the top of a
+    work tree of its own."""
+    if aios_checkout.package_dir() is None:
+        return None
     try:
         root = aios_checkout.aios_root()
     except ImportError:

@@ -85,20 +85,29 @@ def test_the_install_exposes_aios_and_nothing_else_of_the_kernel():
     this venv's, and ``from tests.agents ...`` would fail."""
     import tests
 
+    root = aios_checkout.aios_root()
     assert getattr(tests, "__file__", None) is None  # a namespace package
-    assert {Path(p).resolve() for p in tests.__path__} == {REPO / "tests"}
+    assert REPO / "tests" in {Path(p).resolve() for p in tests.__path__}
+    assert not [p for p in tests.__path__
+                if root in Path(p).resolve().parents]
     assert importlib.util.find_spec("tests.agents") is not None
     for name in ("scripts", "runtime"):
         spec = importlib.util.find_spec(name)
-        root = aios_checkout.aios_root()
         assert spec is None or not any(
             Path(p).resolve().parent == root
             for p in (spec.submodule_search_locations or ())), name
 
 
-def run_python(code, cwd, **env):
+def run_python(code, cwd, this_checkout=True, **env):
+    """``code`` in a child interpreter from ``cwd``. With
+    ``this_checkout`` the child imports this checkout's ``cerebrum`` and
+    ``benchmarks`` (``PYTHONPATH``), not those of the checkout the
+    venv's path file names: in a second checkout (a worktree, a mutation
+    copy) the test then runs the code under test."""
     environment = {k: v for k, v in os.environ.items()
                    if k not in ("PYTHONPATH", "AIOS_ROOT")}
+    if this_checkout:
+        environment["PYTHONPATH"] = str(REPO)
     environment.update(env)
     return subprocess.run([sys.executable, "-c", code], cwd=cwd, env=environment,
                           capture_output=True, text=True, timeout=120)
@@ -113,7 +122,8 @@ def test_the_venv_provides_both_packages_from_any_directory(tmp_path):
         "import aios.memory.pipeline, aios_stub, cerebrum.utils.usage\n"
         "import benchmarks.shared_memory.probes as probes\n"
         "import aios.memory.pipeline.matching as matching\n"
-        "print(probes.normalize is matching.normalize)\n", tmp_path)
+        "print(probes.normalize is matching.normalize)\n", tmp_path,
+        this_checkout=False)
     assert result.returncode == 0, result.stderr[-2000:]
     assert result.stdout.strip() == "True"
 
@@ -167,6 +177,49 @@ def test_aios_root_naming_the_packages_checkout_is_accepted(monkeypatch):
     assert aios_checkout.aios_root() == root
     assert aios_checkout.require() == root
     assert library.load() is importlib.import_module("aios.memory.pipeline")
+
+
+def test_aios_root_is_compared_as_a_directory(monkeypatch, tmp_path):
+    """A driver exports the directory as its shell spells it: through a
+    symlink, with a trailing slash, in another letter case on a
+    case-insensitive disk. Each names the same directory."""
+    root = aios_checkout.package_dir().parent
+    link = tmp_path / "link"
+    link.symlink_to(root)
+    for spelled in (str(link), str(root) + "/",
+                    str(root / "aios" / "..")):
+        monkeypatch.setenv("AIOS_ROOT", spelled)
+        assert aios_checkout.aios_root() == root, spelled
+        assert aios_checkout.require() == root
+
+
+def test_another_tree_is_used_through_a_directory_of_one_link(tmp_path):
+    """The documented way to run against another AIOS tree: a directory
+    holding only ``aios -> <tree>/aios`` first on ``PYTHONPATH``, and
+    ``AIOS_ROOT=<tree>``. The tree's package wins over the editable
+    install, and this checkout's ``tests`` stays importable (the tree
+    itself on the path would replace it with its own)."""
+    tree = tmp_path / "tree"
+    (tree / "aios").mkdir(parents=True)
+    (tree / "aios" / "__init__.py").write_text("")
+    (tree / "tests").mkdir()
+    (tree / "tests" / "__init__.py").write_text("")
+    only = tmp_path / "only"
+    only.mkdir()
+    (only / "aios").symlink_to(tree / "aios")
+    code = ("import importlib.util\n"
+            "from cerebrum.utils import aios_checkout\n"
+            "print(aios_checkout.require())\n"
+            "print(importlib.util.find_spec('tests.agents') is not None)\n")
+    result = run_python(code, REPO, this_checkout=False,
+                        PYTHONPATH=f"{only}:{REPO}", AIOS_ROOT=str(tree))
+    assert result.returncode == 0, result.stderr[-2000:]
+    assert result.stdout.split("\n")[:2] == [str(tree.resolve()), "True"]
+    # The tree itself on the path: the harness still finds it, the
+    # suite's own tests package does not survive.
+    result = run_python(code, REPO, this_checkout=False,
+                        PYTHONPATH=f"{tree}:{REPO}", AIOS_ROOT=str(tree))
+    assert result.stdout.split("\n")[:2] == [str(tree.resolve()), "False"]
 
 
 def test_aios_root_naming_another_checkout_is_refused(monkeypatch, tmp_path):
@@ -262,6 +315,12 @@ def test_no_kernel_commit_without_a_checkout_or_under_a_mismatch(monkeypatch,
     monkeypatch.undo()
     monkeypatch.setenv("AIOS_ROOT", str(tmp_path))
     assert models._kernel_commit() is None  # another checkout named
+    # No importable package: AIOS_ROOT names a real checkout, and still
+    # no commit is recorded (no results file can be written then).
+    monkeypatch.setenv("AIOS_ROOT", str(aios_checkout.package_dir().parent))
+    monkeypatch.setattr(aios_checkout, "package_dir", lambda: None)
+    assert aios_checkout.aios_root() is not None
+    assert models._kernel_commit() is None
 
 
 def test_the_report_redaction_reads_the_imported_checkouts_files(
@@ -283,14 +342,36 @@ def test_the_report_redaction_reads_the_imported_checkouts_files(
     monkeypatch.delenv("AIOS_ROOT")
     assert pytest_redact._kernel_roots() == []
 
-    (tmp_path / ".env").write_text("AZURE_API_KEY=not-a-real-key-000111\n")
-    monkeypatch.setenv("AIOS_ROOT", str(tmp_path))
-    pytest_redact._file_configs.cache_clear()
-    try:
-        assert {"azure_api_key": "not-a-real-key-000111"} in \
-            pytest_redact._file_configs()
-    finally:
-        pytest_redact._file_configs.cache_clear()
+
+
+def test_the_report_redaction_reads_both_roots(monkeypatch, tmp_path):
+    """The keys of the imported checkout and of the one ``AIOS_ROOT``
+    names. Read through the uncached function: the hook caches its
+    keys for the session, and a test must never leave its fake set in
+    that cache (the hook would then redact no real key)."""
+    from cerebrum.utils import pytest_redact
+
+    imported, named = tmp_path / "imported", tmp_path / "named"
+    (imported / "aios").mkdir(parents=True)
+    named.mkdir()
+    (imported / ".env").write_text("AZURE_API_KEY=not-a-real-key-000111\n")
+    (named / ".env").write_text("OPENAI_API_KEY=not-a-real-key-000222\n")
+    monkeypatch.setattr(aios_checkout, "package_dir",
+                        lambda: imported / "aios")
+    monkeypatch.setenv("AIOS_ROOT", str(named))
+    configs = pytest_redact._file_configs.__wrapped__()
+    assert {"azure_api_key": "not-a-real-key-000111"} in configs
+    assert {"openai_api_key": "not-a-real-key-000222"} in configs
+
+
+def test_no_test_leaves_a_fake_key_set_in_the_hooks_cache():
+    """Run after the redaction tests in this file: the cached set is
+    the real one (the checkout's files and nothing of a test's)."""
+    from cerebrum.utils import pytest_redact
+
+    if pytest_redact._file_configs.cache_info().currsize:
+        assert pytest_redact._file_configs() == \
+            pytest_redact._file_configs.__wrapped__()
 
 
 # -- one lookup -------------------------------------------------------------
@@ -300,10 +381,10 @@ OLD_NAMES = ("MATCHER_PATH", "ABLATION_PATH", "DEFAULT_ROOT", "DEFAULT_AIOS",
              "_library_matching", "_library_ablation")
 
 
-def sources():
-    for top in ("cerebrum", "benchmarks", "aios_stub"):
+def sources(tops=("cerebrum", "benchmarks", "aios_stub")):
+    for top in tops:
         for path in sorted((REPO / top).rglob("*.py")):
-            if path.stem.isidentifier():
+            if path.stem.isidentifier() and path != Path(__file__).resolve():
                 yield path
 
 
@@ -325,6 +406,33 @@ def test_no_module_finds_the_kernel_by_a_path_of_its_own():
     # pytest_redact reads AIOS_ROOT as a second place to look for keys.
     assert found == ["cerebrum/utils/pytest_redact.py: reads AIOS_ROOT"], \
         found
+    # The tests too (the Graphiti helper was the fourth module).
+    in_tests = [f"{path.relative_to(REPO)}: {name}"
+                for path in sources(("tests",))
+                for name in OLD_NAMES + ("sibling AIOS path",)
+                if (name in path.read_text() if name in OLD_NAMES
+                    else SIBLING.search(path.read_text()))]
+    assert in_tests == [], in_tests
+
+
+def test_the_graphiti_helper_reads_the_lookups_checkout(monkeypatch,
+                                                         tmp_path):
+    from tests.agents import _graphiti_script as script
+
+    monkeypatch.setattr(aios_checkout, "aios_root", lambda: tmp_path)
+    assert script.aios_root() == tmp_path
+    (tmp_path / ".env").write_text("NEO4J_URI=bolt://127.0.0.1:2\n")
+    monkeypatch.setenv("NEO4J_URI", "x")
+    monkeypatch.delenv("NEO4J_URI")
+    script.load_env()
+    assert os.environ["NEO4J_URI"] == "bolt://127.0.0.1:2"
+
+    def refused():
+        raise ImportError("another checkout")
+
+    monkeypatch.setattr(aios_checkout, "aios_root", refused)
+    assert script.aios_root() is None
+    script.load_env()  # no root: nothing read, nothing raised
 
 
 def test_no_code_imports_the_stub_under_the_kernels_name():
