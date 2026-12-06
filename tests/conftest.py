@@ -18,6 +18,7 @@
 # Ported by hand from the guard on feature/self-improving-memory.
 
 import os
+import sys
 import socket
 import threading
 from urllib.parse import urlparse
@@ -250,3 +251,35 @@ def _kernel_sessions_without_a_kernel(request, monkeypatch):
         lambda user_id, base_url=None: f"unit-test-session-{next(tokens)}")
     monkeypatch.setattr(communication, "close_kernel_session",
                         lambda token, base_url=None: True)
+
+
+# CI's network guard (AIOS docs/CI.md): with AIOS_NETWORK_GUARD=1 and
+# AIOS's tests/ci/guard on PYTHONPATH, every process starts with the
+# guard installed as ``sitecustomize``; a test whose request would have
+# left the machine fails here, naming it.
+@pytest.fixture(autouse=True)
+def _no_request_leaves():
+    guard = sys.modules.get("sitecustomize")
+    if (os.environ.get("AIOS_NETWORK_GUARD") != "1"
+            or getattr(guard, "ENV", None) != "AIOS_NETWORK_GUARD"):
+        yield
+        return
+    before = len(guard.violations)
+    yield
+    new = guard.violations[before:]
+    if new:
+        first = new[0]
+        pytest.fail(
+            f"{len(new)} request(s) would have left the machine; first: "
+            f"{first['kind']} {first['target']}\n{first['stack']}",
+            pytrace=False)
+
+
+# Hypothesis's deadline (200 ms per example by default) measures speed,
+# not correctness, and failed tests under load (known issue 35, AIOS
+# DEV_STATUS; Subtask 20d: two-core CI runners). No test here relies on
+# it: none is set, unless a test sets one itself.
+from hypothesis import settings as _hypothesis_settings  # noqa: E402
+
+_hypothesis_settings.register_profile("no_deadline", deadline=None)
+_hypothesis_settings.load_profile("no_deadline")
