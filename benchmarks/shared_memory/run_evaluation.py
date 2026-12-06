@@ -363,10 +363,14 @@ def check_v2_settings(kernel_url: str, method: str,
     # Subtask 20d: the harness imports the memory library from its own
     # environment (the scorer's matcher; a replicated agent's whole
     # pipeline), and the kernel under test runs its own copy. In a
-    # kernel or replicated cell they must be one version: the matcher
-    # that decides what a forget removes is the one that scores it, and
-    # the locus contrast is of one library in two places. A native cell
-    # runs no library; both versions are recorded.
+    # kernel or replicated cell they must be one version: during the
+    # run the matcher that decides what a forget removes is the one
+    # that scores it, and the locus contrast is of one library in two
+    # places. A native cell runs no library; both versions are
+    # recorded. The version is a hash of the library's source only: it
+    # does not say which checkout the kernel process runs from (the
+    # driver decides that), and an analysis run later applies the
+    # matcher of its own environment.
     library_version = harness_library_version()
     if locus_of(method) in ("kernel", "replicated") and \
             body.get("pipeline_version") != library_version:

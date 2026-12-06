@@ -15,18 +15,28 @@ of another shape, or a model the server does not list is recorded, not
 raised (the file is written after the last trial; an exception there
 would lose a finished cell).
 
-The digest is the model's manifest digest, as ``GET /api/tags`` gives
-it and ``ollama list`` shows its first twelve characters: not the
-weights file's hash. A name without a tag is the server's ``:latest``
+The digest is the registry manifest's digest, as ``GET /api/tags``
+gives it and ``ollama list`` shows its first twelve characters. It is
+not always the hash of the manifest file under ``~/.ollama/models/
+manifests`` (a pull rewrites that file and keeps the digest), and not
+the weights file's hash. A name without a tag is the server's ``:latest``
 (the pinned embedding model is configured as ``nomic-embed-text``); the
 tag that matched is recorded beside the digest.
 
 One server is asked: the one the kernel reports for its embedding model
 (``/memory/config`` ``embedding.ollama_base_url``), which is also where
 the agent-managed loci embed. The kernel calls the assistant on its
-model entry's ``hostname``, which no endpoint reports; every shipped
-configuration names the same server for both. ``base_url`` records what
-was asked.
+model entry's ``hostname``, which ``GET /core/llms/list`` returns and
+this module does not read; every shipped configuration names the same
+server for both. ``base_url`` records what was asked. An assistant on
+another server would show as a model the server does not list.
+
+What is named is what the run can name: the ``--assistant-model``
+entries, the judge when the run was judged, and the embedding model and
+backend LLM the kernel reports in ``/memory/config``. A run without
+``--assistant-model`` (the kernel's default model) or whose kernel did
+not answer at the end lists fewer models, with no error. ``rejudge.py``
+keeps its source file's block and records nothing of its own judge.
 """
 from typing import Any, Dict, List, Optional
 
@@ -165,6 +175,7 @@ def snapshot(models: Dict[str, List[str]],
                     entry["tag"], entry["digest"] = tag, tags[tag]
                 else:
                     entry["error"] = f"{tag} is not in /api/tags"
+                    errors.append(f"{name}: {entry['error']}")
     block["error"] = "; ".join(errors) or None
     return block
 

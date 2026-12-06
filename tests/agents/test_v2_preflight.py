@@ -332,3 +332,51 @@ def test_the_kernel_must_run_the_library_this_harness_imports():
         assert (checked["pipeline_version"], checked["library_version"]) \
             == ("0123456789abcdef", ours)
 
+
+def test_the_harness_version_is_the_imported_librarys_and_compared_whole(
+        monkeypatch):
+    """Not a constant, and no prefix: a kernel whose version shares the
+    harness's first characters is refused."""
+    import aios.memory.pipeline as library
+
+    real = library.PIPELINE_VERSION
+    monkeypatch.setattr(library, "PIPELINE_VERSION", real[:15] + "x")
+    assert run_evaluation.harness_library_version() == real[:15] + "x"
+    with pytest.raises(SystemExit, match="this harness imports"):
+        preflight({**kernel_config(), "pipeline_version": real})
+
+
+def test_the_results_record_what_the_preflight_checked(tmp_path):
+    """``run_settings.preflight``, the library version included."""
+    orchestrator = object.__new__(run_evaluation.EvaluationOrchestrator)
+    checked = {"pipeline_version": "k", "library_version": "h"}
+    orchestrator.__dict__.update(v2=True, control=None, recency=True,
+                                 preflight=checked, kernel_sessions=True)
+    assert orchestrator._run_settings()["preflight"] == checked
+
+
+def test_main_hands_the_checked_settings_to_the_orchestrator(monkeypatch):
+    checked = {"pipeline_version": "k", "library_version": "h"}
+    seen = {}
+
+    class Stop(Exception):
+        pass
+
+    def orchestrator(**kwargs):
+        seen.update(kwargs)
+        raise Stop
+
+    monkeypatch.setattr(run_evaluation, "check_v2_settings",
+                        lambda *args, **kwargs: checked)
+    monkeypatch.setattr(run_evaluation, "check_kernel_mode",
+                        lambda *args, **kwargs: None)
+    monkeypatch.setattr(run_evaluation, "EvaluationOrchestrator",
+                        orchestrator)
+    monkeypatch.setattr("sys.argv", [
+        "run_evaluation", "--dataset", "pilot_v2", "--method",
+        "kernel_shared", "--assistant-model", "qwen2.5:7b:ollama",
+        "--no-judge"])
+    with pytest.raises(Stop):
+        run_evaluation.main()
+    assert seen["preflight"] is checked
+
