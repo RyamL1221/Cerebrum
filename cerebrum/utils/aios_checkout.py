@@ -14,16 +14,26 @@ sibling ``../AIOS`` directory by path, because this checkout had a
 package of its own named ``aios``; it is ``aios_stub`` now.)
 
 Some code still needs the checkout's directory: for its ``.env``, its
-``aios/config/config.yaml`` and its commit. ``aios_root()`` is the one
-place that names it: the directory holding the package this environment
-imports.
+``aios/config/config.yaml`` and its commit. ``aios_root()`` is the
+lookup of it: the directory holding the package this environment
+imports. (The report redaction, ``pytest_redact``, also reads the keys
+of the directory ``AIOS_ROOT`` names when that is another.)
 
-``AIOS_ROOT`` selects nothing. A driver exports it as the checkout it
-starts the kernel from. When it is set and this environment imports
-another checkout's package, ``aios_root()`` refuses: the scorer and the
-replicated agents must run the library of the kernel they are compared
-with. To use another checkout, install it into the venv or put it first
-on ``PYTHONPATH``.
+``AIOS_ROOT`` selects no code. A driver exports it as the directory it
+runs from (and starts its kernel from). When it is set and this
+environment imports another checkout's package, ``aios_root()``
+refuses: the scorer and the replicated agents must run the library of
+the checkout the driver names. Without an importable package
+``aios_root()`` returns ``AIOS_ROOT`` (``require()`` still refuses).
+The comparison is of directories, not of text: a symlink, a relative
+path or another letter case naming the same directory is accepted.
+
+To use another AIOS tree (a worktree, a mutation copy), install it into
+the venv, or put on ``PYTHONPATH`` a directory holding only a symlink
+``aios -> <tree>/aios`` and set ``AIOS_ROOT=<tree>``. Not the tree
+itself on ``PYTHONPATH``: its regular package ``tests`` would replace
+this checkout's namespace package ``tests``, and the suite would not
+collect.
 """
 import importlib.util
 import os
@@ -31,8 +41,10 @@ from pathlib import Path
 from typing import Optional
 
 PACKAGE = "aios"
-INSTALL = "pip install --no-deps -e ../AIOS"
-INSTALL_ROOT = 'pip install --no-deps -e "$AIOS_ROOT"'
+INSTALL = "pip install --no-deps --no-build-isolation -e ../AIOS"
+INSTALL_ROOT = ('pip install --no-deps --no-build-isolation -e "$AIOS_ROOT", '
+                'or a directory holding only a symlink aios -> '
+                '"$AIOS_ROOT/aios" first on PYTHONPATH')
 
 
 def package_dir() -> Optional[Path]:
@@ -77,8 +89,8 @@ def aios_root() -> Optional[Path]:
             f"this environment imports the kernel's {PACKAGE} package "
             f"from {root}, but AIOS_ROOT is {wanted}: the harness would "
             "run one checkout's memory library against another's kernel. "
-            f"Install that checkout here ({INSTALL_ROOT}), put it first "
-            "on PYTHONPATH, or unset AIOS_ROOT."
+            f"Use that checkout here ({INSTALL_ROOT}), or unset "
+            "AIOS_ROOT."
         )
     return root
 
