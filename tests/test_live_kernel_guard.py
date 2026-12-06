@@ -201,3 +201,15 @@ def test_a_request_leaving_the_machine_fails_the_test(pytester, monkeypatch,
     result = pytester.runpytest_subprocess("-p", "no:cacheprovider")
     result.assert_outcomes(**outcome)
     assert (result.ret != 0) == (switch == "1")
+
+
+def test_a_switched_on_guard_that_did_not_load_fails(pytester, monkeypatch):
+    """AIOS_NETWORK_GUARD=1 without the guard on PYTHONPATH: the job is
+    not guarded, so its tests fail rather than pass unguarded."""
+    pytester.makeconftest(CONFTEST)
+    pytester.makepyfile(test_case="def test_any():\n    pass\n")
+    monkeypatch.setenv("PYTHONPATH", str(pytester.path))
+    monkeypatch.setenv("AIOS_NETWORK_GUARD", "1")
+    result = pytester.runpytest_subprocess("-p", "no:cacheprovider")
+    result.assert_outcomes(errors=1)
+    assert "the guard is not loaded" in result.stdout.str()

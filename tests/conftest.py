@@ -260,10 +260,13 @@ def _kernel_sessions_without_a_kernel(request, monkeypatch):
 @pytest.fixture(autouse=True)
 def _no_request_leaves():
     guard = sys.modules.get("sitecustomize")
-    if (os.environ.get("AIOS_NETWORK_GUARD") != "1"
-            or getattr(guard, "ENV", None) != "AIOS_NETWORK_GUARD"):
+    if os.environ.get("AIOS_NETWORK_GUARD") != "1":
         yield
         return
+    if getattr(guard, "ENV", None) != "AIOS_NETWORK_GUARD":
+        pytest.fail("AIOS_NETWORK_GUARD=1, but the guard is not loaded: "
+                    "put AIOS's tests/ci/guard first on PYTHONPATH",
+                    pytrace=False)
     before = len(guard.violations)
     yield
     new = guard.violations[before:]

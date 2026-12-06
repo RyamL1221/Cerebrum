@@ -26,10 +26,12 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-# Downloads agents from the public agent hub (app.aios.foundation)
-# and runs them on a kernel: a named service, run with
-# CEREBRUM_ONLINE_TESTS=1 (tests/conftest.py).
+# Downloads agents from the public agent hub (app.aios.foundation) and
+# runs them on a kernel at localhost:8000 with qwen2.5:7b in a local
+# Ollama: named services, run with CEREBRUM_ONLINE_TESTS=1 and
+# CEREBRUM_LIVE_KERNEL_TESTS=1 (tests/conftest.py).
 @pytest.mark.online
+@pytest.mark.live_kernel
 class TestAgentsWithOllama(unittest.TestCase):
     """Test all available agents using ollama/qwen2.5:7b as the LLM."""
     
