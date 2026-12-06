@@ -186,8 +186,11 @@ def test_aios_root_is_compared_as_a_directory(monkeypatch, tmp_path):
     root = aios_checkout.package_dir().parent
     link = tmp_path / "link"
     link.symlink_to(root)
-    for spelled in (str(link), str(root) + "/",
-                    str(root / "aios" / "..")):
+    spellings = [str(link), str(root) + "/", str(root / "aios" / "..")]
+    other_case = str(root).swapcase()
+    if os.path.exists(other_case):  # a case-insensitive disk (macOS)
+        spellings.append(other_case)
+    for spelled in spellings:
         monkeypatch.setenv("AIOS_ROOT", spelled)
         assert aios_checkout.aios_root() == root, spelled
         assert aios_checkout.require() == root
