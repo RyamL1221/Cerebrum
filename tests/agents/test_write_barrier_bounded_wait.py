@@ -11,7 +11,7 @@ barrier_timeout_ms, the write barrier:
 Uses lower timeout/poll values for test speed:
 - barrier_timeout_ms = 100 ms
 - poll_interval_ms = 10 ms
-- Mem0 fake latencies: 200–500 ms (always exceed timeout)
+- Mem0 fake latencies: 1000–2000 ms (always exceed timeout)
 
 Run on the FIXED kernel — expected outcome: PASSES.
 """
@@ -195,11 +195,11 @@ class WarningCapture(logging.Handler):
 # Property 3: Bounded Wait — Hypothesis PBT
 # ---------------------------------------------------------------------------
 
-# Strategy: generate latencies that ALWAYS exceed the barrier_timeout_ms (100ms)
-# Range: [1000, 2000] ms — always exceeds the 100ms timeout, and the
-# bound below (510 ms), so a barrier that waited a write out fails it
-# (it was [200, 500] with a 50 ms slack, which failed under load; known
-# issue 35, AIOS DEV_STATUS).
+# Strategy: generate latencies that ALWAYS exceed the barrier_timeout_ms
+# Range: [1000, 2000] ms — always exceeds the 400 ms timeout and the
+# bound below (560 ms), so a barrier that waited a write out fails it.
+# (It was a 100 ms timeout, [200, 500] ms and a 50 ms slack, which
+# failed under load; known issue 35, AIOS DEV_STATUS.)
 _slow_latency_strategy = st.integers(min_value=1000, max_value=2000)
 
 # Strategy: 1-3 write sequences (keep small for speed since each test
@@ -228,11 +228,12 @@ def test_bounded_wait_property(indexing_latency_ms, num_writes, user_id):
     - Assert: retrieval proceeds (no exception, no hang)
     - Assert: barrier result has status="timeout" and residual_pending > 0
     """
-    barrier_timeout_ms = 100
+    barrier_timeout_ms = 400
     poll_interval_ms = 10
     # Slack for thread scheduling / time measurement overhead on a loaded
-    # machine; the bound stays below the shortest latency (1000 ms).
-    slack_ms = 400
+    # machine. The bound (560 ms) stays below the shortest latency
+    # (1000 ms) and catches a barrier that waits 1.4 times its timeout.
+    slack_ms = 150
 
     injector, provider, ptracker, client = make_fixed_injector(
         indexing_latency_ms=float(indexing_latency_ms),

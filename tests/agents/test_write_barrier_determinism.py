@@ -229,7 +229,7 @@ EXPECTED_CONTENT_SET = frozenset(w["content"] for w in FIXED_WRITES)
 # ---------------------------------------------------------------------------
 
 # Strategy: generate a list of 2 latencies (one per write), each in [10, 400]ms
-# All within the 2000 ms barrier timeout, so the barrier should succeed.
+# All within the 1000 ms barrier timeout, so the barrier should succeed.
 _latency_strategy = st.lists(
     st.integers(min_value=10, max_value=400),
     min_size=2,
@@ -254,7 +254,7 @@ def test_determinism_under_latency_permutation(latencies_ms):
     for user_id "alice") and a query (cross-agent retrieval by assistant_agent).
 
     Given permutations of Mem0 latencies (each ≤ barrier_timeout_ms, drawn
-    from [10, 400] ms with barrier_timeout_ms=2000):
+    from [10, 400] ms with barrier_timeout_ms=1000):
     - Run the full retrieval and capture the injected memory set
     - Assert: the injected memory set is identical to the expected set
       (set equality) regardless of the latency permutation
@@ -262,10 +262,11 @@ def test_determinism_under_latency_permutation(latencies_ms):
     The write barrier ensures that injection is a function of writes and
     query, not of indexer timing.
     """
-    # Well above every latency (at most 400 ms): the margin is for a
-    # loaded machine's scheduling (500 ms failed under load; known issue
-    # 35, AIOS DEV_STATUS). A passing run waits only the latencies.
-    barrier_timeout_ms = 2000
+    # Above every latency (at most 400 ms) with 600 ms for a loaded
+    # machine's scheduling (500 ms failed under load; known issue 35,
+    # AIOS DEV_STATUS), and still caught: a barrier that gives up at half
+    # its timeout. A passing run waits only the latencies.
+    barrier_timeout_ms = 1000
     poll_interval_ms = 10
 
     # Create injector with this latency permutation
