@@ -531,3 +531,48 @@ def test_ids_no_event_wrote_are_counted_in_the_report(tmp_path):
     assert report["cells"][CELL]["unlabelled_ids"] == [0, 1]
     assert "compared by count only: 0 / 1" in bc.markdown(report)
 
+
+def test_the_judge_free_answer_measure_follows_the_trials_own_answer(
+        tmp_path):
+    """``profile_facts_in_answer`` is computed from the integration
+    answer: another probe's reworded answer does not make its change an
+    answer's."""
+    def change(t):
+        t["probe_results"][0]["observed"] = "It is Mattermost."
+        t["judge_free"]["profile_facts_in_answer"] = 1.0
+
+    found, entries = differing(tmp_path, change)
+    assert found == {"answer": 1, "state": 1}
+    assert [e["path"] for e in entries if e["class"] == "state"] == [
+        "trial_index=0.judge_free.profile_facts_in_answer"]
+
+
+def test_an_integration_answer_is_listed_once_not_with_the_trials(
+        tmp_path):
+    def change(t):
+        integration = t["probe_results"][1]
+        integration["probe_id"] = "u0-p6-integration"
+        integration["observed"] = t["assistant_response"] = "Reworded."
+
+    def same(t):
+        t["probe_results"][1]["probe_id"] = "u0-p6-integration"
+        t["probe_results"][1]["observed"] = t["assistant_response"]
+
+    a, b = trial("r1"), trial("run-two")
+    same(a)
+    same(b)
+    change(b)
+    write(tmp_path / "a", [a], metadata("r1"))
+    write(tmp_path / "b", [b], metadata("run-two"))
+    report = bc.compare(tmp_path / "a", tmp_path / "b")
+    assert report["cells"][CELL]["answers"] == [
+        "trial_index=0 probe_id=u0-p6-integration"]
+
+
+def test_a_list_of_items_missing_from_one_run_is_structure(tmp_path):
+    def change(t):
+        del t["decision_results"]
+
+    found, _ = differing(tmp_path, change)
+    assert found == {"state": 1, "structure": 1}
+

@@ -218,7 +218,15 @@ def _identity(items: list) -> Optional[str]:
 
 
 def diff(a: Any, b: Any, path: Tuple = ()) -> Iterable[Tuple[Tuple, Any, Any]]:
-    """Every place two normalized values differ: ``(path, a, b)``."""
+    """Every place two normalized values differ: ``(path, a, b)``. A
+    list of identified items absent from one side is that difference,
+    and each of its items is one too."""
+    for x, y in ((a, b), (b, a)):
+        if x == MISSING and isinstance(y, list) and _identity(y):
+            yield path, a, b
+            yield from diff([] if a == MISSING else a,
+                            [] if b == MISSING else b, path)
+            return
     if isinstance(a, dict) and isinstance(b, dict):
         for key in sorted(set(a) | set(b), key=str):
             yield from diff(a.get(key, MISSING), b.get(key, MISSING),
@@ -252,10 +260,15 @@ def diff(a: Any, b: Any, path: Tuple = ()) -> Iterable[Tuple[Tuple, Any, Any]]:
 
 
 def classify(path: Tuple, answered: Iterable[str] = (),
-             trial_answered: bool = False) -> str:
+             trial_answered: bool = False,
+             response_differs: bool = False) -> str:
     """The kind of difference at a trial's ``path``. ``answered``: the
     items (``probe_id=..``, ``decision_id=..``) whose answer text
-    differs; ``trial_answered``: whether any answer of the trial does."""
+    differs; ``trial_answered``: whether any answer of the trial does
+    (for the trial's token totals over all its calls);
+    ``response_differs``: whether the trial's own answer does (the
+    integration answer, from which ``assistant_response`` and the
+    judge-free answer measures are computed)."""
     names = [p for p in path if isinstance(p, str)]
     last = names[-1] if names else ""
     item = next((n for n in names if n.startswith(ITEMS)), None)
@@ -277,7 +290,12 @@ def classify(path: Tuple, answered: Iterable[str] = (),
         last in TOKEN_ANSWER_KEYS and len(names) > 1
         and names[-2] == "token_usage")
     if from_answer:
-        answered_here = item in set(answered) if item else trial_answered
+        if item:
+            answered_here = item in set(answered)
+        elif "token_usage" in names:
+            answered_here = trial_answered
+        else:
+            answered_here = response_differs
         return "answer" if answered_here else "state"
     if item and last == "passed":
         return "outcome"
@@ -360,7 +378,8 @@ def compare_trials(a: List[Tuple[Any, dict]], b: List[Tuple[Any, dict]]
             na.pop(own, None)
             nb.pop(own, None)
         for path, x, y in diff(na, nb):
-            found.append({"class": classify(path, answered, trial_answered),
+            found.append({"class": classify(path, answered, trial_answered,
+                                            ans_a["trial"] != ans_b["trial"]),
                           "path": ".".join([prefix, *map(str, path)]),
                           "a": _short(x), "b": _short(y)})
     return found, answers, strays
