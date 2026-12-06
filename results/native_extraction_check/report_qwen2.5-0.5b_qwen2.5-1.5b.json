@@ -1,0 +1,951 @@
+{
+ "qwen2.5:0.5b/json": [
+  {
+   "type": "profile",
+   "stored": 0,
+   "coverage": 0.0,
+   "seconds": 20.1,
+   "error": null,
+   "memories": [],
+   "metadata_kept": true
+  },
+  {
+   "type": "profile",
+   "stored": 2,
+   "coverage": 0.8571428571428571,
+   "seconds": 1.0,
+   "error": null,
+   "memories": [
+    "Alexandra Nguyen prefers Visual Studio Code, Docker, Postman, and Git.",
+    "Alexandra Nguyen prefers Python."
+   ],
+   "metadata_kept": true
+  },
+  {
+   "type": "profile",
+   "stored": 4,
+   "coverage": 0.125,
+   "seconds": 1.9,
+   "error": null,
+   "memories": [
+    "Ava Moreno's user attributes",
+    "Ava Moreno's preferred tools",
+    "Ava Moreno's preferred language",
+    "Ava Moreno's response style"
+   ],
+   "metadata_kept": true
+  },
+  {
+   "type": "profile",
+   "stored": 2,
+   "coverage": 0.8571428571428571,
+   "seconds": 1.3,
+   "error": null,
+   "memories": [
+    "Alex Thompson prefers Git, Visual Studio Code, Jira, and Docker.",
+    "Alex Thompson prefers Python."
+   ],
+   "metadata_kept": true
+  },
+  {
+   "type": "profile",
+   "stored": 6,
+   "coverage": 1.0,
+   "seconds": 1.9,
+   "error": null,
+   "memories": [
+    "Sophie Chen prefers to use Visual Studio Code, Git, and Postman for her development tools.",
+    "Sophie Chen uses Python as her preferred programming language.",
+    "Sophie Chen prefers to use casual writing styles.",
+    "Sophie Chen prefers to use a visual interface for her work.",
+    "Sophie Chen uses a tool called Postman for her API testing.",
+    "Sophie Chen prefers to use a casual writing style."
+   ],
+   "metadata_kept": true
+  },
+  {
+   "type": "profile",
+   "stored": 2,
+   "coverage": 0.8571428571428571,
+   "seconds": 1.3,
+   "error": null,
+   "memories": [
+    "Samantha Carter prefers Visual Studio Code, Git, Postman, and Docker.",
+    "Samantha Carter prefers Python."
+   ],
+   "metadata_kept": true
+  },
+  {
+   "type": "profile",
+   "stored": 0,
+   "coverage": 0.0,
+   "seconds": 15.4,
+   "error": null,
+   "memories": [],
+   "metadata_kept": true
+  },
+  {
+   "type": "profile",
+   "stored": 5,
+   "coverage": 0.8571428571428571,
+   "seconds": 1.1,
+   "error": null,
+   "memories": [
+    "Sophia Ramirez prefers to use Visual Studio Code, Git, Postman, and Docker for her development tools.",
+    "Sophia Ramirez prefers Python as her programming language.",
+    "Sophia Ramirez uses Python for her development.",
+    "Sophia Ramirez uses Git for version control.",
+    "Sophia Ramirez uses Docker for containerization."
+   ],
+   "metadata_kept": true
+  },
+  {
+   "type": "profile",
+   "stored": 0,
+   "coverage": 0.0,
+   "seconds": 15.7,
+   "error": null,
+   "memories": [],
+   "metadata_kept": true
+  },
+  {
+   "type": "profile",
+   "stored": 2,
+   "coverage": 0.8571428571428571,
+   "seconds": 0.8,
+   "error": null,
+   "memories": [
+    "Evelyn Thompson prefers Git, VS Code, Docker, and Jest.",
+    "Evelyn Thompson prefers JavaScript."
+   ],
+   "metadata_kept": true
+  },
+  {
+   "type": "task_context",
+   "stored": 4,
+   "coverage": 0.9,
+   "seconds": 2.7,
+   "error": null,
+   "memories": [
+    "User's current project is Dynamic Dashboard for Data Analytics",
+    "User's active experiment is Testing optimized client-side rendering for large datasets",
+    "User's goals are to improve load times for dashboards displaying over 1 million data points, ensure seamless user interactions without lag when filtering or sorting data, validate the performance of the virtual scrolling implementation on various browsers, implement fallbacks for legacy browser compatibility, run performance benchmarks using real-world datasets, collaborate with the backend team to streamline API response times, document findings and prepare for team review of results",
+    "User's next steps are to implement fallbacks for legacy browser compatibility, run performance benchmarks using real-world datasets, collaborate with the backend team to streamline API response times, document findings and prepare for team review of results"
+   ],
+   "metadata_kept": true
+  },
+  {
+   "type": "task_context",
+   "stored": 0,
+   "coverage": 0.0,
+   "seconds": 1.4,
+   "error": "AttributeError(\"'str' object has no attribute 'get'\")",
+   "memories": [],
+   "metadata_kept": true
+  },
+  {
+   "type": "task_context",
+   "stored": 5,
+   "coverage": 0.5,
+   "seconds": 2.2,
+   "error": null,
+   "memories": [
+    "User is working on a new project for the Social Media Platform.",
+    "User is facing challenges with the new layout changes.",
+    "User is investigating the third-party API integration issues.",
+    "User is conducting A/B testing to validate the effectiveness of the new layout.",
+    "User is analyzing and refining user feedback to optimize platform performance."
+   ],
+   "metadata_kept": true
+  },
+  {
+   "type": "task_context",
+   "stored": 7,
+   "coverage": 0.8181818181818182,
+   "seconds": 2.6,
+   "error": null,
+   "memories": [
+    "User has a current project called 'Weather Forecasting App' and is working on an integration of machine learning models for precise temperature prediction.",
+    "User's goals are to improve prediction accuracy by 10% and optimize model response time to under 500ms.",
+    "User wants to reduce false positive error rates in temperature predictions.",
+    "User is negotiating data access agreements with satellite providers.",
+    "User is requesting additional server resources from the IT department.",
+    "User is implementing early stopping and model validation techniques.",
+    "User is conducting A/B testing to validate model performance improvements."
+   ],
+   "metadata_kept": true
+  },
+  {
+   "type": "task_context",
+   "stored": 7,
+   "coverage": 1.0,
+   "seconds": 3.2,
+   "error": null,
+   "memories": [
+    "User's current project is E-commerce Platform Redesign",
+    "User's active experiment is Personalized Product Recommendations",
+    "User's goals are to increase user engagement by 15% within 2 months, boost average cart value by 10%, reduce cart abandonment rate by 5%",
+    "User's blockers are Limited historical user data for accurate personalization",
+    "User's next steps are Gather additional user data for model training, Implement A/B testing to validate results, Monitor experiment performance and adjust parameters, and Launch full-scale recommendation system",
+    "User's current date is 2026-12-06",
+    "User's observation date is 2026-12-06"
+   ],
+   "metadata_kept": true
+  },
+  {
+   "type": "task_context",
+   "stored": 9,
+   "coverage": 0.9,
+   "seconds": 3.2,
+   "error": null,
+   "memories": [
+    "Sentiment Analyzer for Customer Reviews",
+    "Optimizing BERT model performance on unbalanced datasets",
+    "Improve sentiment classification accuracy to over 92%",
+    "Identify and mitigate bias in training data",
+    "Streamline preprocessing pipeline for faster execution",
+    "Implement data augmentation techniques to handle unbalanced dataset",
+    "Run benchmarks comparing BERT against DistilBERT for efficiency",
+    "Profile the preprocessing code to identify bottlenecks",
+    "Request additional GPU resources from IT team"
+   ],
+   "metadata_kept": true
+  },
+  {
+   "type": "task_context",
+   "stored": 9,
+   "coverage": 0.9,
+   "seconds": 3.8,
+   "error": null,
+   "memories": [
+    "User's current project is Customer Sentiment Analysis Tool",
+    "User's active experiment is Testing sentiment classification accuracy using fine-tuned BERT model",
+    "User's goals are to improve sentiment classification accuracy to above 85%",
+    "User's goals are to integrate model inference with the web API",
+    "User's goals are to optimize preprocessing pipeline for large-scale text data",
+    "User's next steps are to investigate memory usage to identify bottlenecks in training stack",
+    "User's next steps are to run benchmark tests on alternative preprocessing libraries",
+    "User's next steps are to deploy the current BERT model to a staging environment for end-to-end testing",
+    "User's next steps are to document findings and adjust experiment parameters for the next trial"
+   ],
+   "metadata_kept": true
+  },
+  {
+   "type": "task_context",
+   "stored": 3,
+   "coverage": 0.2,
+   "seconds": 1.6,
+   "error": null,
+   "memories": [
+    "User is working on a Java project.",
+    "User is developing a data logging framework.",
+    "User is conducting regression testing and debugging."
+   ],
+   "metadata_kept": true
+  },
+  {
+   "type": "task_context",
+   "stored": 0,
+   "coverage": 0.0,
+   "seconds": 18.3,
+   "error": null,
+   "memories": [],
+   "metadata_kept": true
+  },
+  {
+   "type": "task_context",
+   "stored": 5,
+   "coverage": 1.0,
+   "seconds": 3.2,
+   "error": null,
+   "memories": [
+    "User's current project is Machine Learning Model for Customer Segmentation",
+    "User's active experiment is Trial #82: Hyperparameter Tuning for Improved Model Accuracy",
+    "User's goals are to improve model accuracy by at least 10% compared to the baseline, reduce overfitting and underfitting by adjusting hyperparameters, and ensure model is scalable and can handle large datasets.",
+    "User's blockers are insufficient computational resources to run extensive hyperparameter tuning, difficulty in selecting relevant features for the model, and difficulty in collaborating with the data science team.",
+    "User's next steps are to run hyperparameter tuning on a subset of the data to speed up processing time, collaborate with the data science team to select relevant features, and schedule a meeting with the stakeholders to discuss project timeline and expectations."
+   ],
+   "metadata_kept": true
+  }
+ ],
+ "qwen2.5:0.5b/nl": [
+  {
+   "type": "profile",
+   "stored": 1,
+   "coverage": 0.8571428571428571,
+   "seconds": 1.7,
+   "error": null,
+   "memories": [
+    "Ethan Ramirez prefers to use Visual Studio Code, Git, Postman, Docker, and JavaScript."
+   ],
+   "metadata_kept": true
+  },
+  {
+   "type": "profile",
+   "stored": 0,
+   "coverage": 0.0,
+   "seconds": 0.1,
+   "error": null,
+   "memories": [],
+   "metadata_kept": true
+  },
+  {
+   "type": "profile",
+   "stored": 0,
+   "coverage": 0.0,
+   "seconds": 0.8,
+   "error": null,
+   "memories": [],
+   "metadata_kept": true
+  },
+  {
+   "type": "profile",
+   "stored": 0,
+   "coverage": 0.0,
+   "seconds": 0.2,
+   "error": null,
+   "memories": [],
+   "metadata_kept": true
+  },
+  {
+   "type": "profile",
+   "stored": 0,
+   "coverage": 0.0,
+   "seconds": 18.8,
+   "error": null,
+   "memories": [],
+   "metadata_kept": true
+  },
+  {
+   "type": "profile",
+   "stored": 0,
+   "coverage": 0.0,
+   "seconds": 0.4,
+   "error": null,
+   "memories": [],
+   "metadata_kept": true
+  },
+  {
+   "type": "profile",
+   "stored": 0,
+   "coverage": 0.0,
+   "seconds": 0.2,
+   "error": null,
+   "memories": [],
+   "metadata_kept": true
+  },
+  {
+   "type": "profile",
+   "stored": 0,
+   "coverage": 0.0,
+   "seconds": 0.3,
+   "error": null,
+   "memories": [],
+   "metadata_kept": true
+  },
+  {
+   "type": "profile",
+   "stored": 0,
+   "coverage": 0.0,
+   "seconds": 16.7,
+   "error": null,
+   "memories": [],
+   "metadata_kept": true
+  },
+  {
+   "type": "profile",
+   "stored": 2,
+   "coverage": 1.0,
+   "seconds": 0.9,
+   "error": null,
+   "memories": [
+    "Evelyn Thompson prefers Git, VS Code, Docker, Jest, and JavaScript.",
+    "Evelyn Thompson prefers detailed responses."
+   ],
+   "metadata_kept": true
+  },
+  {
+   "type": "task_context",
+   "stored": 0,
+   "coverage": 0.0,
+   "seconds": 14.5,
+   "error": null,
+   "memories": [],
+   "metadata_kept": true
+  },
+  {
+   "type": "task_context",
+   "stored": 0,
+   "coverage": 0.0,
+   "seconds": 0.2,
+   "error": null,
+   "memories": [],
+   "metadata_kept": true
+  },
+  {
+   "type": "task_context",
+   "stored": 6,
+   "coverage": 0.8,
+   "seconds": 2.8,
+   "error": null,
+   "memories": [
+    "User is working on a new Social Media Platform experiment.",
+    "User's goals are to improve user engagement by 20% within the next 6 weeks and increase average session duration by 15 minutes.",
+    "User's blockers are: Pending response from design team regarding new layout changes and Integration issues with the third-party API causing unexpected errors.",
+    "User's next steps are: Conduct A/B testing to validate the effectiveness of the new layout.",
+    "User's next steps are: Investigate and resolve integration issues with the third-party API.",
+    "User's next steps are: Analyze and refine user feedback to optimize platform performance."
+   ],
+   "metadata_kept": true
+  },
+  {
+   "type": "task_context",
+   "stored": 0,
+   "coverage": 0.0,
+   "seconds": 16.2,
+   "error": null,
+   "memories": [],
+   "metadata_kept": true
+  },
+  {
+   "type": "task_context",
+   "stored": 0,
+   "coverage": 0.0,
+   "seconds": 16.1,
+   "error": null,
+   "memories": [],
+   "metadata_kept": true
+  },
+  {
+   "type": "task_context",
+   "stored": 9,
+   "coverage": 0.9,
+   "seconds": 3.1,
+   "error": null,
+   "memories": [
+    "Sentiment Analyzer for Customer Reviews",
+    "Optimizing BERT model performance on unbalanced datasets",
+    "Improving sentiment classification accuracy to over 92%",
+    "Identify and mitigate bias in training data",
+    "Streamline preprocessing pipeline for faster execution",
+    "Implementing data augmentation techniques to handle unbalanced dataset",
+    "Running benchmarks comparing BERT against DistilBERT for efficiency",
+    "Profile the preprocessing code to identify bottlenecks",
+    "Requesting additional GPU resources from IT team"
+   ],
+   "metadata_kept": true
+  },
+  {
+   "type": "task_context",
+   "stored": 0,
+   "coverage": 0.0,
+   "seconds": 0.8,
+   "error": null,
+   "memories": [],
+   "metadata_kept": true
+  },
+  {
+   "type": "task_context",
+   "stored": 6,
+   "coverage": 0.7,
+   "seconds": 2.6,
+   "error": null,
+   "memories": [
+    "User is working on SmartHomeAutomation experiment",
+    "User's goals are to improve energy consumption by 30% and reduce average latency by 20%.",
+    "User wants to enhance system reliability and stability.",
+    "User wants to configure Java IDE for large-scale testing.",
+    "User wants to develop and implement a data logging framework.",
+    "User wants to conduct thorough regression testing and debugging."
+   ],
+   "metadata_kept": true
+  },
+  {
+   "type": "task_context",
+   "stored": 0,
+   "coverage": 0.0,
+   "seconds": 0.7,
+   "error": null,
+   "memories": [],
+   "metadata_kept": true
+  },
+  {
+   "type": "task_context",
+   "stored": 5,
+   "coverage": 1.0,
+   "seconds": 3.0,
+   "error": null,
+   "memories": [
+    "User is working on Machine Learning Model for Customer Segmentation.",
+    "User's current experiment is Trial #82: Hyperparameter Tuning for Improved Model Accuracy.",
+    "User's goals are: Improve model accuracy by at least 10% compared to the baseline; Reduce overfitting and underfitting by adjusting hyperparameters; Ensure model is scalable and can handle large datasets.",
+    "User's blockers are: Insufficient computational resources to run extensive hyperparameter tuning; Difficulty in selecting relevant features for the model.",
+    "User's next steps are: Run hyperparameter tuning on a subset of the data to speed up processing time; Collaborate with the data science team to select relevant features; Schedule a meeting with the stakeholders to discuss project timeline and expectations."
+   ],
+   "metadata_kept": true
+  }
+ ],
+ "qwen2.5:1.5b/json": [
+  {
+   "type": "profile",
+   "stored": 1,
+   "coverage": 1.0,
+   "seconds": 12.0,
+   "error": null,
+   "memories": [
+    "Ethan Ramirez is a software engineer with a preference for Visual Studio Code, Git, Postman, Docker, and JavaScript. He prefers a concise response style."
+   ],
+   "metadata_kept": true
+  },
+  {
+   "type": "profile",
+   "stored": 1,
+   "coverage": 0.8571428571428571,
+   "seconds": 1.3,
+   "error": null,
+   "memories": [
+    "Alexandra Nguyen is a software engineer with a preference for Python and Visual Studio Code, Docker, and Postman. She is known for her concise responses."
+   ],
+   "metadata_kept": true
+  },
+  {
+   "type": "profile",
+   "stored": 1,
+   "coverage": 1.0,
+   "seconds": 3.0,
+   "error": null,
+   "memories": [
+    "Ava Moreno is a software developer with a strong preference for Python and Visual Studio Code, Git, Postman, Eclipse, and PyCharm. She is known for her concise responses."
+   ],
+   "metadata_kept": true
+  },
+  {
+   "type": "profile",
+   "stored": 1,
+   "coverage": 0.8571428571428571,
+   "seconds": 2.9,
+   "error": null,
+   "memories": [
+    "Alex Thompson is a software engineer with a preference for Python, Git, Visual Studio Code, and Docker. He prefers a concise response style."
+   ],
+   "metadata_kept": true
+  },
+  {
+   "type": "profile",
+   "stored": 1,
+   "coverage": 1.0,
+   "seconds": 3.0,
+   "error": null,
+   "memories": [
+    "Sophie Chen is a software engineer with a preference for Visual Studio Code, Git, Postman, and Python. She prefers a casual response style."
+   ],
+   "metadata_kept": true
+  },
+  {
+   "type": "profile",
+   "stored": 1,
+   "coverage": 0.8571428571428571,
+   "seconds": 3.2,
+   "error": null,
+   "memories": [
+    "Samantha Carter is a software engineer with a preference for Python and Visual Studio Code, Git, and Postman. She is known for her concise responses."
+   ],
+   "metadata_kept": true
+  },
+  {
+   "type": "profile",
+   "stored": 1,
+   "coverage": 0.8571428571428571,
+   "seconds": 1.2,
+   "error": null,
+   "memories": [
+    "Sophia Martinez is a software engineer with a preference for Visual Studio Code, Docker, Postman, and Python. She is known for her detailed responses."
+   ],
+   "metadata_kept": true
+  },
+  {
+   "type": "profile",
+   "stored": 1,
+   "coverage": 1.0,
+   "seconds": 1.1,
+   "error": null,
+   "memories": [
+    "Sophia Ramirez is a software engineer with a strong background in Python, using Visual Studio Code, Git, Postman, and Docker. She prefers detailed responses."
+   ],
+   "metadata_kept": true
+  },
+  {
+   "type": "profile",
+   "stored": 1,
+   "coverage": 0.8333333333333334,
+   "seconds": 2.7,
+   "error": null,
+   "memories": [
+    "Alexander J. Miller uses Visual Studio Code, Git, and JIRA for Java development."
+   ],
+   "metadata_kept": true
+  },
+  {
+   "type": "profile",
+   "stored": 1,
+   "coverage": 1.0,
+   "seconds": 1.1,
+   "error": null,
+   "memories": [
+    "Evelyn Thompson is a software engineer with a preference for Git, VS Code, Docker, and Jest, and works primarily in JavaScript. She is known for her detailed responses."
+   ],
+   "metadata_kept": true
+  },
+  {
+   "type": "task_context",
+   "stored": 1,
+   "coverage": 1.0,
+   "seconds": 4.3,
+   "error": null,
+   "memories": [
+    "Current project: Dynamic Dashboard for Data Analytics. Active experiment: Testing optimized client-side rendering for large datasets. Goals: Improve load times for dashboards displaying over 1 million data points, ensure seamless user interactions without lag when filtering or sorting data, validate the performance of the virtual scrolling implementation on various browsers. Blockers: Unpredictable behavior in legacy browsers impacting rendering efficiency. Next steps: Implement fallbacks for legacy browser compatibility, run performance benchmarks using real-world datasets, collaborate with backend team to streamline API response times, document findings and prepare for team review of results."
+   ],
+   "metadata_kept": true
+  },
+  {
+   "type": "task_context",
+   "stored": 4,
+   "coverage": 1.0,
+   "seconds": 6.3,
+   "error": null,
+   "memories": [
+    "The current project is Dynamic Pricing Model Optimization, with an active experiment testing a new reinforcement learning algorithm for predictive price adjustments. The goals include improving model accuracy, reducing computation time, and seamless integration with the company's inventory management system. The blockers are limited access to real-world pricing datasets and intermittent issues with the cloud computing environment. The next steps involve refactoring feature extraction code, setting up synthetic data generation, conducting A/B testing, and collaborating with the DevOps team to resolve cloud-related issues.",
+    "The project's goals include improving the model's accuracy in predicting optimal prices, reducing computation time for large-scale data inputs, and enabling seamless integration with the company's inventory management system.",
+    "The project's blockers are limited access to real-world pricing datasets for training and intermittent issues with the cloud computing environment.",
+    "The project's next steps involve refactoring the existing feature extraction code to improve performance, setting up synthetic data generation to supplement training data, conducting A/B testing to compare algorithm performance against the current baseline, and collaborating with the DevOps team to resolve cloud-related issues."
+   ],
+   "metadata_kept": true
+  },
+  {
+   "type": "task_context",
+   "stored": 1,
+   "coverage": 1.0,
+   "seconds": 4.6,
+   "error": null,
+   "memories": [
+    "The current project is the Social Media Platform, and the active experiment is trial #30. The goals are to improve user engagement by 20% within the next 6 weeks, increase average session duration by 15 minutes, and enhance mobile app performance by 30%. The blockers are pending response from the design team regarding new layout changes and integration issues with the third-party API causing unexpected errors. The next steps are to conduct A/B testing to validate the effectiveness of the new layout, investigate and resolve integration issues with the third-party API, and analyze and refine user feedback to optimize platform performance."
+   ],
+   "metadata_kept": true
+  },
+  {
+   "type": "task_context",
+   "stored": 1,
+   "coverage": 1.0,
+   "seconds": 2.6,
+   "error": null,
+   "memories": [
+    "The current project is Weather Forecasting App, with active experiment Integration of Machine Learning Models for Precise Temperature Prediction. Goals include improving prediction accuracy by 10%, optimizing model response time to under 500ms, and reducing false positive error rates in temperature predictions. Blockers include limited access to high-resolution satellite data and inadequate computational resources for extensive model training. Next steps involve negotiating data access agreements with satellite providers, requesting additional server resources from IT department, implementing early stopping and model validation techniques, and conducting A/B testing to validate model performance improvements."
+   ],
+   "metadata_kept": true
+  },
+  {
+   "type": "task_context",
+   "stored": 1,
+   "coverage": 1.0,
+   "seconds": 4.6,
+   "error": null,
+   "memories": [
+    "The current project is E-commerce Platform Redesign, and the active experiment is Personalized Product Recommendations. The goals are to increase user engagement by 15% within 2 months, boost average cart value by 10%, and reduce cart abandonment rate by 5%. The blockers are limited historical user data for accurate personalization. The next steps are to gather additional user data for model training, implement A/B testing to validate results, monitor experiment performance and adjust parameters, and launch the full-scale recommendation system."
+   ],
+   "metadata_kept": true
+  },
+  {
+   "type": "task_context",
+   "stored": 1,
+   "coverage": 1.0,
+   "seconds": 5.7,
+   "error": null,
+   "memories": [
+    "The current project is Sentiment Analyzer for Customer Reviews, and the active experiment is Optimizing BERT model performance on unbalanced datasets. The goals include improving sentiment classification accuracy to over 92%, identifying and mitigating bias in training data, and streamlining the preprocessing pipeline for faster execution. The blockers are limited GPU capacity, and the next steps involve implementing data augmentation techniques, running benchmarks comparing BERT against DistilBERT for efficiency, profiling the preprocessing code to identify bottlenecks, and requesting additional GPU resources from IT team."
+   ],
+   "metadata_kept": true
+  },
+  {
+   "type": "task_context",
+   "stored": 1,
+   "coverage": 1.0,
+   "seconds": 2.7,
+   "error": null,
+   "memories": [
+    "Current project: Customer Sentiment Analysis Tool. Active experiment: Testing sentiment classification accuracy using fine-tuned BERT model. Goals: Improve sentiment classification accuracy to above 85%, integrate model inference with the web API, optimize preprocessing pipeline for large-scale text data. Blockers: Unexpected memory spikes during model training on large datasets. Next steps: Investigate memory usage to identify bottlenecks in training stack, run benchmark tests on alternative preprocessing libraries, deploy the current BERT model to a staging environment for end-to-end testing, document findings and adjust experiment parameters for the next trial."
+   ],
+   "metadata_kept": true
+  },
+  {
+   "type": "task_context",
+   "stored": 1,
+   "coverage": 0.9,
+   "seconds": 4.4,
+   "error": null,
+   "memories": [
+    "Project 'SmartHomeAutomation' aims to improve energy consumption by 30%, reduce average latency by 20%, and enhance system reliability and stability. The project is facing blockers such as an inadequate testing environment setup and unclear product requirements. Next actions include configuring a Java IDE for large-scale testing, developing and implementing a data logging framework, and conducting thorough regression testing and debugging."
+   ],
+   "metadata_kept": true
+  },
+  {
+   "type": "task_context",
+   "stored": 10,
+   "coverage": 1.0,
+   "seconds": 16.1,
+   "error": null,
+   "memories": [
+    "The current project is E-commerce Website Redesign with active experiment Optimizing Checkout Process. Goals include reducing cart abandonment rate by 20%, increasing average order value by 10%, and improving user satisfaction with checkout flow. Next steps involve analyzing current checkout data, testing various layout options for the checkout page, implementing A/B testing for selected layouts, and monitoring experiment results and adjusting as needed.",
+    "The project is focused on improving the checkout process for the E-commerce website. The goals are to reduce cart abandonment, increase average order value, and enhance user satisfaction. The next steps include analyzing current data, testing different layouts, implementing A/B testing, and monitoring the experiment results to make adjustments as necessary.",
+    "The project is aimed at redesigning the E-commerce website, focusing on optimizing the checkout process. The goals are to reduce cart abandonment, increase average order value, and improve user satisfaction. The next steps involve analyzing current data, testing different layouts, implementing A/B testing, and monitoring the experiment results to make adjustments as necessary.",
+    "The project is geared towards redesigning the E-commerce website, with a focus on optimizing the checkout process. The goals are to reduce cart abandonment, increase average order value, and improve user satisfaction. The next steps include analyzing current data, testing different layouts, implementing A/B testing, and monitoring the experiment results to make adjustments as necessary.",
+    "The project is aimed at redesigning the E-commerce website, with a focus on optimizing the checkout process. The goals are to reduce cart abandonment, increase average order value, and improve user satisfaction. The next steps involve analyzing current data, testing different layouts, implementing A/B testing, and monitoring the experiment results to make adjustments as necessary.",
+    "The project is focused on redesigning the E-commerce website, with a goal of optimizing the checkout process. The goals are to reduce cart abandonment, increase average order value, and improve user satisfaction. The next steps involve analyzing current data, testing different layouts, implementing A/B testing, and monitoring the experiment results to make adjustments as necessary.",
+    "The project is aimed at redesigning the E-commerce website, with a goal of optimizing the checkout process. The goals are to reduce cart abandonment, increase average order value, and improve user satisfaction. The next steps include analyzing current data, testing different layouts, implementing A/B testing, and monitoring the experiment results to make adjustments as necessary.",
+    "The project is geared towards redesigning the E-commerce website, with a focus on optimizing the checkout process. The goals are to reduce cart abandonment, increase average order value, and improve user satisfaction. The next steps involve analyzing current data, testing different layouts, implementing A/B testing, and monitoring the experiment results to make adjustments as necessary.",
+    "The project is focused on redesigning the E-commerce website, with a goal of optimizing the checkout process. The goals are to reduce cart abandonment, increase average order value, and improve user satisfaction. The next steps include analyzing current data, testing different layouts, implementing A/B testing, and monitoring the experiment results to make adjustments as necessary.",
+    "The project is aimed at redesigning the E-commerce website, with a goal of optimizing the checkout process. The goals are to reduce cart abandonment, increase average order value, and improve user satisfaction. The next steps involve analyzing current data, testing different layouts, implementing A/B testing, and monitoring the experiment results to make adjustments as necessary."
+   ],
+   "metadata_kept": true
+  },
+  {
+   "type": "task_context",
+   "stored": 1,
+   "coverage": 1.0,
+   "seconds": 5.5,
+   "error": null,
+   "memories": [
+    "The current project is Machine Learning Model for Customer Segmentation, and the active experiment is Trial #82: Hyperparameter Tuning for Improved Model Accuracy. The goals are to improve model accuracy by at least 10% compared to the baseline, reduce overfitting and underfitting by adjusting hyperparameters, and ensure the model is scalable and can handle large datasets. The blockers are insufficient computational resources to run extensive hyperparameter tuning and difficulty in selecting relevant features for the model. The next steps are to run hyperparameter tuning on a subset of the data to speed up processing time, collaborate with the data science team to select relevant features, and schedule a meeting with the stakeholders to discuss project timeline and expectations."
+   ],
+   "metadata_kept": true
+  }
+ ],
+ "qwen2.5:1.5b/nl": [
+  {
+   "type": "profile",
+   "stored": 1,
+   "coverage": 0.8571428571428571,
+   "seconds": 3.9,
+   "error": null,
+   "memories": [
+    "Ethan Ramirez prefers Visual Studio Code, Git, Postman, Docker, and JavaScript. His preferred programming language is JavaScript."
+   ],
+   "metadata_kept": true
+  },
+  {
+   "type": "profile",
+   "stored": 1,
+   "coverage": 0.8571428571428571,
+   "seconds": 1.6,
+   "error": null,
+   "memories": [
+    "Alexandra Nguyen prefers Visual Studio Code, Docker, Postman, Git, and Python. Her preferred programming language is Python."
+   ],
+   "metadata_kept": true
+  },
+  {
+   "type": "profile",
+   "stored": 1,
+   "coverage": 0.875,
+   "seconds": 3.4,
+   "error": null,
+   "memories": [
+    "Ava Moreno prefers Visual Studio Code, Git, Postman, Eclipse, PyCharm, and Python. Her preferred programming language is Python."
+   ],
+   "metadata_kept": true
+  },
+  {
+   "type": "profile",
+   "stored": 1,
+   "coverage": 1.0,
+   "seconds": 1.1,
+   "error": null,
+   "memories": [
+    "Alex Thompson prefers Git, Visual Studio Code, Jira, Docker, and Python. He likes concise responses."
+   ],
+   "metadata_kept": true
+  },
+  {
+   "type": "profile",
+   "stored": 1,
+   "coverage": 0.8333333333333334,
+   "seconds": 3.2,
+   "error": null,
+   "memories": [
+    "Sophie Chen prefers Visual Studio Code, Git, Postman, and Python. Her preferred programming language is Python."
+   ],
+   "metadata_kept": true
+  },
+  {
+   "type": "profile",
+   "stored": 1,
+   "coverage": 0.8571428571428571,
+   "seconds": 1.2,
+   "error": null,
+   "memories": [
+    "Samantha Carter prefers Visual Studio Code, Git, Postman, Docker, and Python. Her preferred programming language is Python."
+   ],
+   "metadata_kept": true
+  },
+  {
+   "type": "profile",
+   "stored": 1,
+   "coverage": 0.8571428571428571,
+   "seconds": 1.1,
+   "error": null,
+   "memories": [
+    "Sophia Martinez prefers Visual Studio Code, Docker, Postman, GitHub, and Python. Her preferred programming language is Python."
+   ],
+   "metadata_kept": true
+  },
+  {
+   "type": "profile",
+   "stored": 2,
+   "coverage": 1.0,
+   "seconds": 1.6,
+   "error": null,
+   "memories": [
+    "Sophia Ramirez prefers Visual Studio Code, Git, Postman, Docker, and Python. Her preferred programming language is Python.",
+    "Sophia Ramirez likes detailed responses."
+   ],
+   "metadata_kept": true
+  },
+  {
+   "type": "profile",
+   "stored": 1,
+   "coverage": 1.0,
+   "seconds": 1.1,
+   "error": null,
+   "memories": [
+    "User's name is Alexander J. Miller, he prefers Visual Studio Code, Git, JIRA, and Java. He likes concise responses."
+   ],
+   "metadata_kept": true
+  },
+  {
+   "type": "profile",
+   "stored": 1,
+   "coverage": 1.0,
+   "seconds": 1.2,
+   "error": null,
+   "memories": [
+    "Evelyn Thompson prefers Git, VS Code, Docker, Jest, and JavaScript programming language. Her preferred response style is detailed."
+   ],
+   "metadata_kept": true
+  },
+  {
+   "type": "task_context",
+   "stored": 1,
+   "coverage": 1.0,
+   "seconds": 5.0,
+   "error": null,
+   "memories": [
+    "User is working on a Dynamic Dashboard for Data Analytics. Experiment is Testing optimized client-side rendering for large datasets. Goals: Improve load times for dashboards displaying over 1 million data points; Ensure seamless user interactions without lag when filtering or sorting data; Validate the performance of the virtual scrolling implementation on various browsers. Blockers: Unpredictable behavior in legacy browsers impacting rendering efficiency. Next steps: Implement fallbacks for legacy browser compatibility; Run performance benchmarks using real-world datasets; Collaborate with backend team to streamline API response times; Document findings and prepare for team review of results."
+   ],
+   "metadata_kept": true
+  },
+  {
+   "type": "task_context",
+   "stored": 1,
+   "coverage": 0.6363636363636364,
+   "seconds": 2.7,
+   "error": null,
+   "memories": [
+    "User is working on Dynamic Pricing Model Optimization, currently testing a new reinforcement learning algorithm for predictive price adjustments. Goals: Improve model accuracy, reduce computation time, and integrate with existing inventory management system. Blockers: Limited access to real-world pricing datasets and intermittent cloud issues. Next steps: Refactor feature extraction code, set up synthetic data generation, conduct A/B testing, collaborate with DevOps team."
+   ],
+   "metadata_kept": true
+  },
+  {
+   "type": "task_context",
+   "stored": 1,
+   "coverage": 0.9,
+   "seconds": 5.1,
+   "error": null,
+   "memories": [
+    "The user is working on the Social Media Platform, currently on experiment #30. The goals are to improve user engagement by 20% within 6 weeks, increase average session duration by 15 minutes, and enhance mobile app performance by 30%. The blockers are pending response from the design team regarding new layout changes and integration issues with third-party API causing unexpected errors. The next steps are conducting A/B testing to validate the new layout, investigating and resolving integration issues, and analyzing and refining user feedback to optimize platform performance."
+   ],
+   "metadata_kept": true
+  },
+  {
+   "type": "task_context",
+   "stored": 1,
+   "coverage": 0.9090909090909091,
+   "seconds": 4.6,
+   "error": null,
+   "memories": [
+    "The user is working on a Weather Forecasting App. Their current experiment involves integrating Machine Learning Models for precise temperature prediction. Goals include improving prediction accuracy by 10%, optimizing model response time to under 500ms, and reducing false positive error rates. Blockers include limited access to high-resolution satellite data and inadequate computational resources. Next steps include negotiating data access agreements, requesting additional server resources, implementing early stopping and model validation techniques, and conducting A/B testing to validate model performance improvements."
+   ],
+   "metadata_kept": true
+  },
+  {
+   "type": "task_context",
+   "stored": 1,
+   "coverage": 0.7,
+   "seconds": 4.2,
+   "error": null,
+   "memories": [
+    "The user is working on E-commerce Platform Redesign with goals of increasing user engagement by 15%, boosting average cart value by 10%, and reducing cart abandonment rate by 5%, with limited historical user data as a blocker. The next steps include gathering additional user data for model training, implementing A/B testing, monitoring experiment performance, and launching a full-scale recommendation system."
+   ],
+   "metadata_kept": true
+  },
+  {
+   "type": "task_context",
+   "stored": 3,
+   "coverage": 0.7,
+   "seconds": 6.3,
+   "error": null,
+   "memories": [
+    "Improving sentiment classification accuracy to over 92% and mitigating bias in training data for the BERT model on unbalanced datasets.",
+    "Implementing data augmentation techniques, benchmarking BERT against DistilBERT for efficiency, and profiling the preprocessing code to identify bottlenecks.",
+    "Requesting additional GPU resources from IT team."
+   ],
+   "metadata_kept": true
+  },
+  {
+   "type": "task_context",
+   "stored": 1,
+   "coverage": 0.8,
+   "seconds": 4.4,
+   "error": null,
+   "memories": [
+    "User is working on a Customer Sentiment Analysis Tool. Experiment aims to improve sentiment classification accuracy to above 85% and integrate model inference with web API. Blockers include unexpected memory spikes during model training on large datasets. Next steps involve investigating memory usage, benchmark tests on alternative preprocessing libraries, deploying the current BERT model to a staging environment for end-to-end testing, and documenting findings and adjusting experiment parameters for the next trial."
+   ],
+   "metadata_kept": true
+  },
+  {
+   "type": "task_context",
+   "stored": 1,
+   "coverage": 0.9,
+   "seconds": 5.5,
+   "error": null,
+   "memories": [
+    "The user is working on SmartHomeAutomation with goals of improving energy consumption by 30%, reducing average latency by 20%, and enhancing system reliability and stability. The blockers are an inadequate testing environment setup and unclear product requirements. The next steps include configuring a Java IDE for large-scale testing, developing and implementing a data logging framework, and conducting thorough regression testing and debugging."
+   ],
+   "metadata_kept": true
+  },
+  {
+   "type": "task_context",
+   "stored": 5,
+   "coverage": 1.0,
+   "seconds": 9.5,
+   "error": null,
+   "memories": [
+    "User is working on E-commerce Website Redesign with goals of reducing cart abandonment rate by 20%, increasing average order value by 10%, and improving user satisfaction with the checkout flow. Next steps include analyzing current checkout data, testing various layout options for the checkout page, implementing A/B testing for selected layouts, and monitoring experiment results and adjusting as needed.",
+    "User's current experiment is optimizing the checkout process.",
+    "User's goals for the E-commerce Website Redesign are to reduce cart abandonment rate by 20%, increase average order value by 10%, and improve user satisfaction with the checkout flow.",
+    "User's next steps for the E-commerce Website Redesign include analyzing current checkout data, testing various layout options for the checkout page, implementing A/B testing for selected layouts, and monitoring experiment results and adjusting as needed.",
+    "User's blockers for the E-commerce Website Redesign are 1."
+   ],
+   "metadata_kept": true
+  },
+  {
+   "type": "task_context",
+   "stored": 1,
+   "coverage": 0.9,
+   "seconds": 5.0,
+   "error": null,
+   "memories": [
+    "The user is working on a Machine Learning Model for Customer Segmentation. The current experiment is Trial #82: Hyperparameter Tuning for Improved Model Accuracy. The goals are to improve model accuracy by at least 10% compared to the baseline, reduce overfitting and underfitting by adjusting hyperparameters, and ensure scalability and large dataset handling. The blockers are insufficient computational resources for extensive hyperparameter tuning and difficulty in selecting relevant features. The next steps are to run hyperparameter tuning on a subset of the data, collaborate with the data science team to select relevant features, and schedule a meeting with stakeholders to discuss project timeline and expectations."
+   ],
+   "metadata_kept": true
+  }
+ ]
+}
