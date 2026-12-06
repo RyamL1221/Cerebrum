@@ -170,8 +170,8 @@ class TestUnifiedTrialDataAcrossMethods:
         original_init = pipeline_module.MethodPipeline.__init__
         original_run_trial = pipeline_module.MethodPipeline.run_trial
 
-        def tracking_init(self, method: str, top_k: int = 3):
-            original_init(self, method=method, top_k=top_k)
+        def tracking_init(self, method: str, top_k: int = 3, **kwargs):
+            original_init(self, method=method, top_k=top_k, **kwargs)
             pipeline_instances[method] = self
             # Monkey-patch run_trial on this instance
             self.run_trial = make_mock_run_trial(method)
@@ -181,7 +181,7 @@ class TestUnifiedTrialDataAcrossMethods:
         ), patch(
             "benchmarks.shared_memory.run_evaluation.SyntheticDataGenerator"
         ) as mock_gen_cls, patch(
-            "benchmarks.shared_memory.run_evaluation.HybridJudge"
+            "benchmarks.shared_memory.run_evaluation.make_judge"
         ) as mock_judge_cls, patch(
             "benchmarks.shared_memory.run_evaluation.ResultsWriter"
         ) as mock_writer_cls, patch(
@@ -199,10 +199,17 @@ class TestUnifiedTrialDataAcrossMethods:
 
             # Configure mock judge
             mock_judge_instance = mock_judge_cls.return_value
+            # make_judge's judge (Subtask 20): a named judge whose
+            # name, record and description the results carry.
+            mock_judge_instance.name = "judge"
+            mock_judge_instance.temperature = 0.0
+            mock_judge_instance.seed = None
+            mock_judge_instance.describe.return_value = {"name": "judge"}
             mock_judge_instance.evaluate.return_value = MagicMock(
                 profile_usage_score=3,
                 task_usage_score=3,
                 integration_score=3,
+                record={},
             )
 
             # Configure mock writer
@@ -273,8 +280,8 @@ class TestUnifiedTrialDataAcrossMethods:
 
         original_init = pipeline_module.MethodPipeline.__init__
 
-        def tracking_init(self, method: str, top_k: int = 3):
-            original_init(self, method=method, top_k=top_k)
+        def tracking_init(self, method: str, top_k: int = 3, **kwargs):
+            original_init(self, method=method, top_k=top_k, **kwargs)
             self.run_trial = lambda td: _make_pipeline_result()
 
         with patch.object(
@@ -282,7 +289,7 @@ class TestUnifiedTrialDataAcrossMethods:
         ), patch(
             "benchmarks.shared_memory.run_evaluation.SyntheticDataGenerator"
         ) as mock_gen_cls, patch(
-            "benchmarks.shared_memory.run_evaluation.HybridJudge"
+            "benchmarks.shared_memory.run_evaluation.make_judge"
         ) as mock_judge_cls, patch(
             "benchmarks.shared_memory.run_evaluation.ResultsWriter"
         ) as mock_writer_cls, patch(
@@ -298,10 +305,17 @@ class TestUnifiedTrialDataAcrossMethods:
             )
 
             mock_judge_instance = mock_judge_cls.return_value
+            # make_judge's judge (Subtask 20): a named judge whose
+            # name, record and description the results carry.
+            mock_judge_instance.name = "judge"
+            mock_judge_instance.temperature = 0.0
+            mock_judge_instance.seed = None
+            mock_judge_instance.describe.return_value = {"name": "judge"}
             mock_judge_instance.evaluate.return_value = MagicMock(
                 profile_usage_score=3,
                 task_usage_score=3,
                 integration_score=3,
+                record={},
             )
 
             mock_writer_instance = mock_writer_cls.return_value
@@ -342,8 +356,8 @@ class TestUnifiedTrialDataAcrossMethods:
 
         original_init = pipeline_module.MethodPipeline.__init__
 
-        def tracking_init(self, method: str, top_k: int = 3):
-            original_init(self, method=method, top_k=top_k)
+        def tracking_init(self, method: str, top_k: int = 3, **kwargs):
+            original_init(self, method=method, top_k=top_k, **kwargs)
             self.run_trial = lambda td: _make_pipeline_result()
 
         with patch.object(
@@ -351,7 +365,7 @@ class TestUnifiedTrialDataAcrossMethods:
         ), patch(
             "benchmarks.shared_memory.run_evaluation.SyntheticDataGenerator"
         ) as mock_gen_cls, patch(
-            "benchmarks.shared_memory.run_evaluation.HybridJudge"
+            "benchmarks.shared_memory.run_evaluation.make_judge"
         ) as mock_judge_cls, patch(
             "benchmarks.shared_memory.run_evaluation.ResultsWriter"
         ) as mock_writer_cls, patch(
@@ -367,10 +381,17 @@ class TestUnifiedTrialDataAcrossMethods:
             )
 
             mock_judge_instance = mock_judge_cls.return_value
+            # make_judge's judge (Subtask 20): a named judge whose
+            # name, record and description the results carry.
+            mock_judge_instance.name = "judge"
+            mock_judge_instance.temperature = 0.0
+            mock_judge_instance.seed = None
+            mock_judge_instance.describe.return_value = {"name": "judge"}
             mock_judge_instance.evaluate.return_value = MagicMock(
                 profile_usage_score=3,
                 task_usage_score=3,
                 integration_score=3,
+                record={},
             )
 
             mock_writer_instance = mock_writer_cls.return_value
@@ -416,8 +437,8 @@ class TestUnifiedTrialDataAcrossMethods:
 
         original_init = pipeline_module.MethodPipeline.__init__
 
-        def tracking_init(self, method: str, top_k: int = 3):
-            original_init(self, method=method, top_k=top_k)
+        def tracking_init(self, method: str, top_k: int = 3, **kwargs):
+            original_init(self, method=method, top_k=top_k, **kwargs)
             self.run_trial = lambda td: _make_pipeline_result()
 
         with patch.object(
@@ -425,7 +446,7 @@ class TestUnifiedTrialDataAcrossMethods:
         ), patch(
             "benchmarks.shared_memory.run_evaluation.SyntheticDataGenerator"
         ) as mock_gen_cls, patch(
-            "benchmarks.shared_memory.run_evaluation.HybridJudge"
+            "benchmarks.shared_memory.run_evaluation.make_judge"
         ) as mock_judge_cls, patch(
             "benchmarks.shared_memory.run_evaluation.ResultsWriter"
         ) as mock_writer_cls, patch(
@@ -441,10 +462,17 @@ class TestUnifiedTrialDataAcrossMethods:
             )
 
             mock_judge_instance = mock_judge_cls.return_value
+            # make_judge's judge (Subtask 20): a named judge whose
+            # name, record and description the results carry.
+            mock_judge_instance.name = "judge"
+            mock_judge_instance.temperature = 0.0
+            mock_judge_instance.seed = None
+            mock_judge_instance.describe.return_value = {"name": "judge"}
             mock_judge_instance.evaluate.return_value = MagicMock(
                 profile_usage_score=3,
                 task_usage_score=3,
                 integration_score=3,
+                record={},
             )
 
             mock_writer_instance = mock_writer_cls.return_value
