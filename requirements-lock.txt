@@ -2,13 +2,16 @@
 # NeurIPS Subtask 20d): `pip freeze --all` of the venv that ran Subtask
 # 20b, without this checkout's own editable install and the AIOS
 # kernel's. requirements.txt is the SDK package's dependency list and
-# requirements-amem.txt the A-MEM backend's; this file pins all of the
-# venv, so one built from it is the one the recorded runs used:
+# requirements-amem.txt the A-MEM backend's; this file pins every
+# package at the version the venv had when Subtask 20b ran (its
+# requirement files, before this subtask, last changed in Subtask 17).
+# It holds no hashes: pip may pick another wheel of a version. Build:
 #   python3.11 -m venv .venv
 #   .venv/bin/python -m pip install --no-deps -r requirements-lock.txt
 #   .venv/bin/python -m pip install --no-deps -e .
-#   .venv/bin/python -m pip install --no-deps -e ../AIOS
-# tests/agents/test_requirements_lock.py checks the venv against it.
+#   .venv/bin/python -m pip install --no-deps --no-build-isolation -e ../AIOS
+# tests/agents/test_requirements_lock.py compares the venv's installed
+# distributions (names and versions, from their metadata) with it.
 agentic-memory @ git+https://github.com/WujiangXu/A-mem-sys@f303dfc71e07bdc787f4bc135d4cea328ae30e99
 aiohappyeyeballs==2.6.1
 aiohttp==3.13.5

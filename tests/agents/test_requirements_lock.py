@@ -7,6 +7,11 @@ venv. The lock is every package of the venv that ran Subtask 20b, at
 its version, so a venv built from it (``--no-deps``) is the one the
 recorded runs used. Two installs are not in it: this checkout's own and
 the AIOS kernel's, both editable installs of checkouts.
+
+What is compared: the names and versions of the distributions in the
+venv's site-packages, read from their metadata, against the lock; not
+their files (a wheel of the same version built for another platform
+passes), and for the local installs only that they are there.
 """
 import importlib.metadata
 import json

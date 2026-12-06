@@ -36,12 +36,12 @@ seed, only to compare with earlier runs). The settings ride on the model
 entry (`--assistant-model` is required) because the kernel's `/query`
 handler drops `LLMQuery.temperature`; the judge keeps its own settings.
 Results record the requested decoding in `experiment_metadata.decoding`
-and the applied one per trial in `decoding`. Ollama models then decode
-greedily, but their answers are not byte-reproducible between runs: a
-few answers to one prompt differ in wording from run to run (8 of 180
-and 4 of 210 in two recorded pairs, with no pass and no decision letter
-changed; AIOS `docs/MODELS.md`). Azure GPT-4o treats the seed as best
-effort and still varies.
+and the applied one per trial in `decoding`. Qwen on Ollama then
+decodes greedily, but its answers are not byte-reproducible from call
+to call: a few answers to one prompt differ (8 of 180 and 4 of 210 in
+two recorded pairs of runs, with no judge-free pass and no decision
+letter changed; Llama was not compared; AIOS `docs/MODELS.md`). Azure
+GPT-4o treats the seed as best effort and still varies.
 
 Writers validate their extraction against the profile / task schema and
 retry twice; a writer that still fails stores nothing, and its trial is
@@ -58,18 +58,25 @@ venv provides it as an editable install of the AIOS checkout:
 python3.11 -m venv .venv
 .venv/bin/python -m pip install --no-deps -r requirements-lock.txt
 .venv/bin/python -m pip install --no-deps -e .
-.venv/bin/python -m pip install --no-deps -e ../AIOS
+.venv/bin/python -m pip install --no-deps --no-build-isolation -e ../AIOS
 ```
 
-`requirements-lock.txt` is every package of the venv the recorded runs
-used, at its version (`tests/agents/test_requirements_lock.py`).
-`cerebrum/utils/aios_checkout.py` is the one place that names the AIOS
-checkout's directory (for its `.env`, its config and its commit): the
-directory holding the imported package. `AIOS_ROOT` selects nothing; a
-driver exports it as the checkout its kernel runs from, and the harness
-refuses to run when the package it imports is another checkout's. This
-checkout's development stub of kernel code is `aios_stub/` (it was
-`aios/`, and shadowed the kernel's package).
+`requirements-lock.txt` holds every package of the venv at the version
+it had when AIOS Subtask 20b ran (`tests/agents/test_requirements_lock.py`
+compares the installed names and versions with it). This checkout's
+own editable install builds with hatchling, which pip fetches from the
+index; the AIOS install uses the venv's locked setuptools.
+`cerebrum/utils/aios_checkout.py` is the lookup of the AIOS checkout's
+directory (for its `.env`, its config and its commit): the directory
+holding the imported package. `AIOS_ROOT` selects no code; a driver
+exports it as the directory it runs from, and the harness refuses to
+run when the package it imports is another checkout's (the report
+redaction also reads the keys of the directory it names). To run
+against another AIOS tree, put on `PYTHONPATH` a directory holding only
+a symlink `aios -> <tree>/aios` and set `AIOS_ROOT=<tree>`; the tree
+itself on `PYTHONPATH` would replace this checkout's `tests` package
+with its own. This checkout's development stub of kernel code is
+`aios_stub/` (it was `aios/`, and shadowed the kernel's package).
 
 ## Provenance of a run
 
@@ -77,16 +84,19 @@ Every results file's `experiment_metadata` records the harness's and
 the kernel checkout's commits (`git_commit`, `kernel_git_commit`), the
 kernel's memory settings and library version (`config_snapshot`), and,
 since AIOS Subtask 20d, `local_models`: the Ollama server's version and
-the digest of each Ollama model of the run (assistant, embedding,
-judge and backend LLM when local), read when the file is written. It
-never fails a run: a server that cannot be asked is recorded as an
-`error`. A benchmark-v2 run's `run_settings.preflight` also records
-`library_version`, the library this harness imports, which a kernel or
-replicated cell requires to equal the kernel's.
+the digest of each Ollama model the run can name (the
+`--assistant-model` entries, the judge when local, the embedding model
+and backend LLM the kernel reports), read once, when the file is
+written, from the kernel's embedding server. It never fails a run: a
+server that cannot be asked, or a model it does not list, is recorded
+in `error`. A re-judged file keeps its source's block. A benchmark-v2
+run's `run_settings.preflight` also records `library_version`, the
+library this harness imports, which a kernel or replicated cell
+requires to equal the kernel's (a hash of the library's source).
 
 `bench_v2_compare.py` compares two runs of the v2 driver probe by
-probe: blocks, injected rows, outcomes and decision letters, with
-answers that differ only in wording counted apart.
+probe: blocks, injected rows, outcomes, decision letters and every other
+field, with answers whose text differs counted apart.
 
 ## Run Commands
 
