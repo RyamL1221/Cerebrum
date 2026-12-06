@@ -25,9 +25,15 @@ import traceback
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Set
 
+import pytest
 from hypothesis import given, settings, assume, HealthCheck
 from hypothesis import strategies as st
 
+
+# Known failures, listed in AIOS docs/DEV_STATUS.md (Subtask 20d).
+pytestmark = pytest.mark.xfail(
+    strict=True,
+    reason="a bug-condition exploration of the pre-barrier race: its simulated kernel has no write barrier by design, so it must fail (its docstring); the barrier itself is pinned in AIOS tests/modules/memory/test_write_barrier_*")
 
 # ---------------------------------------------------------------------------
 # Mem0 Fake with Configurable Indexing Latency
