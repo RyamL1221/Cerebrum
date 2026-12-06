@@ -23,6 +23,10 @@ from benchmarks.shared_memory.models import (
 )
 
 
+REMOVED_PATH = (
+    "tests the local-Mem0 kernel_private path, removed before Subtask 9 (kernel_private now runs the agent pipeline with share_memory=False): its real writers reach for the kernel and the live-kernel guard refuses")
+
+
 def _make_trial_data():
     """Return a minimal SyntheticTrialData for testing."""
     return SyntheticTrialData(
@@ -127,6 +131,8 @@ def test_no_search_memories_calls():
     print("PASSED: AIOS search_memories is never called in kernel_private")
 
 
+# A known failure, listed in AIOS docs/DEV_STATUS.md (Subtask 20d).
+@pytest.mark.xfail(strict=True, reason=REMOVED_PATH)
 def test_add_called_before_search():
     """kernel_private must call memory.add before memory.search (call order matters)."""
     pipeline = MethodPipeline(method="kernel_private")
@@ -165,6 +171,8 @@ def test_add_called_before_search():
     print(f"PASSED: add called before search (order: {call_order})")
 
 
+# A known failure, listed in AIOS docs/DEV_STATUS.md (Subtask 20d).
+@pytest.mark.xfail(strict=True, reason=REMOVED_PATH)
 def test_add_called_twice_before_search():
     """kernel_private calls add twice (profile + task) before calling search."""
     pipeline = MethodPipeline(method="kernel_private")
@@ -206,6 +214,8 @@ def test_add_called_twice_before_search():
     print(f"PASSED: add called twice before search (order: {call_order})")
 
 
+# A known failure, listed in AIOS docs/DEV_STATUS.md (Subtask 20d).
+@pytest.mark.xfail(strict=True, reason=REMOVED_PATH)
 def test_add_exception_sets_retrieved_context_count_zero():
     """When memory.add raises, retrieved_context_count must be 0."""
     pipeline = MethodPipeline(method="kernel_private")
@@ -227,6 +237,8 @@ def test_add_exception_sets_retrieved_context_count_zero():
     print("PASSED: add exception sets retrieved_context_count=0")
 
 
+# A known failure, listed in AIOS docs/DEV_STATUS.md (Subtask 20d).
+@pytest.mark.xfail(strict=True, reason=REMOVED_PATH)
 def test_search_exception_sets_retrieved_context_count_zero():
     """When memory.search raises, retrieved_context_count must be 0."""
     pipeline = MethodPipeline(method="kernel_private")

@@ -48,6 +48,7 @@ from typing import Callable
 
 sys.path.insert(0, ".")
 
+import pytest
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
@@ -517,6 +518,10 @@ _latency_strategy = st.floats(min_value=0.0, max_value=300.0)
 _delay_strategy = st.floats(min_value=0.0, max_value=100.0)
 
 
+# A known failure, listed in AIOS docs/DEV_STATUS.md (Subtask 20d).
+@pytest.mark.xfail(
+    strict=True,
+    reason="a bug-condition exploration of the pre-barrier race: its simulated kernel has no write barrier by design, so it must fail (its docstring); the barrier itself is pinned in AIOS tests/modules/memory/test_write_barrier_*")
 @given(
     writes=_writes_strategy,
     target_user_id=_user_id_strategy,

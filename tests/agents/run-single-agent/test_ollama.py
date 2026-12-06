@@ -1,4 +1,6 @@
 import unittest
+
+import pytest
 import os
 import sys
 import json
@@ -24,6 +26,10 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
+# Downloads agents from the public agent hub (app.aios.foundation)
+# and runs them on a kernel: a named service, run with
+# CEREBRUM_ONLINE_TESTS=1 (tests/conftest.py).
+@pytest.mark.online
 class TestAgentsWithOllama(unittest.TestCase):
     """Test all available agents using ollama/qwen2.5:7b as the LLM."""
     
