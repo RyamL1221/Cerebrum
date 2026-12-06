@@ -16,9 +16,10 @@ from benchmarks.shared_memory import bench_v2_compare as bc
 CELL = "qwen/kinh/h0_kernel_shared"
 
 
-def row(event, content, score=0.5, run="r1"):
+def row(event, content, score=0.5, run="r1", memory_id=None):
     return {"owner_agent": "profile_agent", "memory_type": "profile",
-            "match_score": score, "memory_id": str(uuid.uuid4()),
+            "match_score": score,
+            "memory_id": memory_id or str(uuid.uuid4()),
             "user_id": f"ana_{run}_t0__kernel_shared",
             "provenance_user": f"ana_{run}_t0__kernel_shared",
             "provenance_event": event, "content": content,
@@ -31,8 +32,8 @@ def trial(run="r1", index=0, clock=1000.0):
     each kind; every id, clock and timing is drawn from ``run``."""
     user = f"ana_{run}_t{index}__kernel_shared"
     ids = [str(uuid.uuid4()) for _ in range(3)]
-    rows = [row("u0-e00", "I am Ana.", 0.5, run),
-            row("u0-e01", "The team uses Mattermost.", 0.4, run)]
+    rows = [row("u0-e00", "I am Ana.", 0.5, run, ids[0]),
+            row("u0-e01", "The team uses Mattermost.", 0.4, run, ids[1])]
     diagnostics = {
         "injected_count": 2, "injected_memories": rows,
         "resolved_user_id": user, "own_fetched": 3, "after_budget": 2,
@@ -169,15 +170,23 @@ def test_id_lists_are_compared_as_the_events_that_wrote_the_rows():
     assert {r["superseded_by"] for r in na["retired_rows"]} == {"u0-e01#0"}
     assert na["probe_results"][0]["diagnostics"]["superseded_rows"] == \
         ["u0-e00#0", "u0-e01#1"]
-    # A row no event wrote is not silently equal to another.
-    stray = bc.normalize({"ids": [str(uuid.uuid4())], "one": str(
-        uuid.uuid4())}, {})
-    assert stray["one"] == "<a row no event of the trial wrote>"
+    # An id no event wrote is one placeholder: such rows are compared by
+    # count only, and each is counted.
+    stray = []
+    found = bc.normalize({"ids": [str(uuid.uuid4()), str(uuid.uuid4())],
+                          "one": str(uuid.uuid4())}, {}, stray=stray)
+    assert found == {"ids": [bc.STRAY, bc.STRAY], "one": bc.STRAY}
+    assert len(stray) == 3
     assert bc.normalize({"ids": ["b", "a"]}, {}) == {"ids": ["b", "a"]}
 
 
 def differing(tmp_path, change, **kwargs):
     report = pair(tmp_path, change, **kwargs)
+    # Every class but ``answer`` makes the runs differ, and only those.
+    assert report["hard"] == sum(n for name, n in report["totals"].items()
+                                 if name != "answer")
+    assert bc.main([str(tmp_path / "a"), str(tmp_path / "b")]) == \
+        (1 if report["hard"] else 0)
     return classes(report), report["cells"][CELL]["differences"]
 
 
@@ -243,9 +252,9 @@ def test_a_reworded_answer_is_counted_apart_and_is_no_difference(tmp_path):
     report = pair(tmp_path, change)
     assert report["hard"] == 0
     assert classes(report) == {"answer": 6}
-    assert bc.answer_probes(report["cells"][CELL]["differences"]) == [
-        "trial_index=0 trial", "trial_index=0 decision_id=u0-d1",
-        "trial_index=0 probe_id=u0-p1-recall"]
+    assert report["cells"][CELL]["answers"] == [
+        "trial_index=0 decision_id=u0-d1",
+        "trial_index=0 probe_id=u0-p1-recall", "trial_index=0 trial"]
     assert bc.main([str(tmp_path / "a"), str(tmp_path / "b")]) == 0
 
 
@@ -293,7 +302,7 @@ def test_a_missing_probe_decision_trial_or_cell_is_structure(tmp_path):
         t["decision_results"].pop()
 
     found, _ = differing(tmp_path / "items", change)
-    assert found == {"structure": 1, "state": 1}  # a probe; the empty list
+    assert found == {"structure": 2}  # a probe and a decision item
 
     root = tmp_path / "trials"
     write(root / "a", [trial("r1", 0), trial("r1", 1)], metadata("r1"))
@@ -341,9 +350,19 @@ def test_values_of_another_type_differ_but_an_int_equals_its_float():
 
 def test_a_conflict_copy_of_a_results_file_is_not_a_cell(tmp_path):
     write(tmp_path, [trial()], metadata())
-    copy_ = tmp_path / CELL / "results_kernel_shared 2.json"
-    copy_.write_text("{}")
+    alone = tmp_path / "qwen/kinh/h2_kernel_shared"
+    alone.mkdir(parents=True)
+    (alone / "results_kernel_shared 2.json").write_text("{}")
     assert list(bc.cells(tmp_path)) == [CELL]
+
+
+def test_two_results_files_in_one_directory_are_two_cells(tmp_path):
+    write(tmp_path, [trial()], metadata())
+    (tmp_path / CELL / "results_all_methods.json").write_text(
+        (tmp_path / CELL / "results_kernel_shared.json").read_text())
+    assert sorted(bc.cells(tmp_path)) == [
+        f"{CELL}/results_all_methods.json",
+        f"{CELL}/results_kernel_shared.json"]
 
 
 def test_the_command_writes_the_report_and_refuses_an_empty_root(tmp_path,
@@ -363,3 +382,152 @@ def test_the_command_writes_the_report_and_refuses_an_empty_root(tmp_path,
     (tmp_path / "empty").mkdir()
     with pytest.raises(SystemExit):
         bc.main([str(tmp_path / "a"), str(tmp_path / "empty")])
+
+
+# -- what the review of Subtask 20d found -------------------------------------
+
+def test_a_setting_named_ms_is_compared_and_an_unknown_ms_field_too(
+        tmp_path):
+    """Only the seven timings are dropped by name."""
+    other = metadata("run-two")
+    other["run_settings"]["preflight"]["pipeline"]["write_barrier"] = {
+        "timeout_ms": 5000}
+    found, entries = differing(tmp_path / "setting", None, meta_b=other)
+    assert found == {"settings": 1}
+
+    def change(t):
+        t["quota_window_ms"] = 10
+
+    assert differing(tmp_path / "field", change)[0] == {"state": 1}
+
+
+def test_an_answer_derived_field_that_differs_on_one_answer_is_state(
+        tmp_path):
+    """A scorer change on identical answers is a difference."""
+    def change(t):
+        t["probe_results"][0]["matched_expected"] = []
+        t["probe_results"][0]["semantic_best"] = 0.1
+        t["judge_free"]["profile_facts_in_answer"] = 0.0
+
+    assert differing(tmp_path, change)[0] == {"state": 3}
+
+
+def test_only_a_completion_counts_as_an_answers_tokens(tmp_path):
+    def change(t):
+        t["backend_llm_tokens"] = {"completion_tokens": 9, "total_tokens": 9}
+        t["probe_results"][0]["observed"] = "It is Mattermost."
+        t["probe_results"][0]["token_usage"]["completion_tokens"] = 7
+
+    found, entries = differing(tmp_path, change)
+    assert found == {"state": 1, "answer": 2}
+    assert [e["path"] for e in entries if e["class"] == "state"] == [
+        "trial_index=0.backend_llm_tokens"]
+
+
+def test_a_row_or_a_resolution_of_another_user_is_a_difference(tmp_path):
+    def row_change(t):
+        t["probe_results"][0]["diagnostics"]["injected_memories"][0][
+            "user_id"] = "someone_else"
+
+    assert differing(tmp_path / "row", row_change)[0] == {"rows": 1}
+
+    def resolved(t):
+        t["probe_results"][1]["diagnostics"]["resolved_user_id"] = "x"
+        t["probe_results"][1]["diagnostics"]["barrier_snapshot"] = None
+
+    assert differing(tmp_path / "resolved", resolved)[0] == {"selection": 2}
+
+
+def test_an_injected_row_written_by_another_event_is_a_rows_difference(
+        tmp_path):
+    def change(t):
+        rows = t["probe_results"][0]["diagnostics"]["injected_memories"]
+        rows[0]["memory_id"] = t["sessions"][0]["events"][1]["memory_ids"][1]
+
+    assert differing(tmp_path, change)[0] == {"rows": 1}
+
+
+def test_flood_rows_are_labelled_by_their_write():
+    t = trial()
+    t["sessions"][0]["flood"] = [{"k": 3, "memory_ids": ["f-1", "f-2"]}]
+    assert bc.id_events(t)["f-2"] == "flood:s1:k3#1"
+
+
+def test_repeated_identities_and_a_cell_without_trials_are_structure(
+        tmp_path):
+    def change(t):
+        t["probe_results"].append(dict(t["probe_results"][0]))
+
+    found, _ = differing(tmp_path / "probe", change)
+    assert found == {"structure": 1}
+
+    root = tmp_path / "trial"
+    write(root / "a", [trial("r1")], metadata("r1"))
+    write(root / "b", [trial("r2"), trial("r2")], metadata("r2"))
+    report = bc.compare(root / "a", root / "b")
+    assert report["totals"]["structure"] == 1
+
+    root = tmp_path / "empty"
+    write(root / "a", [], metadata("r1"))
+    write(root / "b", [], metadata("r2"))
+    assert bc.compare(root / "a", root / "b")["totals"]["structure"] == 1
+
+
+def test_trials_of_two_conditions_in_one_file_are_paired_by_both(tmp_path):
+    def two(run):
+        return {"experiment_metadata": metadata(run), "conditions": [
+            {"condition": "h0", "trials": [trial(run)]},
+            {"condition": "h2", "trials": [trial(run)]}]}
+
+    for side, run in (("a", "r1"), ("b", "r2")):
+        path = tmp_path / side / CELL
+        path.mkdir(parents=True)
+        data = two(run)
+        if side == "b":
+            data["conditions"][1]["trials"][0]["probe_results"][0][
+                "passed"] = False
+        (path / "results_kernel_shared.json").write_text(json.dumps(data))
+    report = bc.compare(tmp_path / "a", tmp_path / "b")
+    assert report["totals"]["outcome"] == 1
+    assert [e["path"] for e in report["cells"][CELL]["differences"]] == [
+        "condition=h2.trial_index=0.probe_results.probe_id=u0-p1-recall."
+        "passed"]
+
+
+def test_a_server_both_runs_recorded_that_differs_is_a_setting(tmp_path):
+    block = {"ollama_version": "0.40.16", "models": {
+        "ollama/qwen2.5:7b": {"digest": "845d"}}}
+    other = json.loads(json.dumps(block))
+    other["models"]["ollama/qwen2.5:7b"]["digest"] = "ffff"
+    other["ollama_version"] = "0.40.21"
+    report = pair(tmp_path / "both", meta_b=metadata(
+        "run-two", local_models=other))
+    # pair()'s first run has no block: only the second recorded one.
+    assert report["hard"] == 0
+    a = metadata("r1", local_models=block)
+    b = metadata("run-two", local_models=other)
+    write(tmp_path / "x" / "a", [trial("r1")], a)
+    write(tmp_path / "x" / "b", [trial("run-two")], b)
+    report = bc.compare(tmp_path / "x" / "a", tmp_path / "x" / "b")
+    assert sorted(e["path"] for e in report["cells"][CELL]["differences"]
+                  ) == ["local_models.models.ollama/qwen2.5:7b.digest",
+                        "local_models.ollama_version"]
+
+
+def test_the_report_prints_the_versions_and_the_expected_metadata(
+        tmp_path):
+    pair(tmp_path)
+    text = bc.markdown(bc.compare(tmp_path / "a", tmp_path / "b"))
+    assert "kernel lib-r1, harness None, trials lib-r1" in text
+    assert "kernel lib-run-two" in text
+    assert "`git_commit` (1)" in text
+
+
+def test_ids_no_event_wrote_are_counted_in_the_report(tmp_path):
+    def change(t):
+        t["deleted_memory_ids"].append(str(uuid.uuid4()))
+
+    report = pair(tmp_path, change)
+    assert report["cells"][CELL]["unlabelled_ids"] == [0, 1]
+    assert "compared by count only: 0 / 1" in bc.markdown(report)
+
