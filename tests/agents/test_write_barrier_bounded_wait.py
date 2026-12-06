@@ -196,8 +196,11 @@ class WarningCapture(logging.Handler):
 # ---------------------------------------------------------------------------
 
 # Strategy: generate latencies that ALWAYS exceed the barrier_timeout_ms (100ms)
-# Range: [200, 500] ms — always exceeds the 100ms timeout
-_slow_latency_strategy = st.integers(min_value=200, max_value=500)
+# Range: [1000, 2000] ms — always exceeds the 100ms timeout, and the
+# bound below (510 ms), so a barrier that waited a write out fails it
+# (it was [200, 500] with a 50 ms slack, which failed under load; known
+# issue 35, AIOS DEV_STATUS).
+_slow_latency_strategy = st.integers(min_value=1000, max_value=2000)
 
 # Strategy: 1-3 write sequences (keep small for speed since each test
 # involves real sleeps up to ~110ms for the barrier timeout)
@@ -227,8 +230,9 @@ def test_bounded_wait_property(indexing_latency_ms, num_writes, user_id):
     """
     barrier_timeout_ms = 100
     poll_interval_ms = 10
-    # Allow small slack for thread scheduling / time measurement overhead
-    slack_ms = 50
+    # Slack for thread scheduling / time measurement overhead on a loaded
+    # machine; the bound stays below the shortest latency (1000 ms).
+    slack_ms = 400
 
     injector, provider, ptracker, client = make_fixed_injector(
         indexing_latency_ms=float(indexing_latency_ms),

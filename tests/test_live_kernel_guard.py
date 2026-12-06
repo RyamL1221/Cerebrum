@@ -153,3 +153,51 @@ def test_experiment_metadata_does_not_ask_the_kernel():
         conditions_run=[],
     )
     assert meta.config_snapshot == {}
+
+
+# --- CI's network guard (AIOS docs/CI.md, Subtask 20d) -------------------
+
+GUARD = '''
+import socket
+ENV = "AIOS_NETWORK_GUARD"
+violations = []
+_real = socket.socket.connect
+
+
+def _connect(self, address):
+    if isinstance(address, tuple) and address[0] == "203.0.113.7":
+        violations.append({"kind": "connect", "target": repr(address),
+                           "stack": ""})
+        raise ConnectionRefusedError("guard")
+    return _real(self, address)
+
+
+socket.socket.connect = _connect
+'''
+
+
+@pytest.mark.parametrize("switch, outcome", [
+    # The fixture fails the test at teardown: an error, the run fails.
+    ("1", {"passed": 1, "errors": 1}),
+    ("0", {"passed": 1}),
+])
+def test_a_request_leaving_the_machine_fails_the_test(pytester, monkeypatch,
+                                                      switch, outcome):
+    """With AIOS's guard loaded as ``sitecustomize`` and switched on, a
+    test whose request was refused fails, even when the code swallowed
+    the refusal; with the switch off, the fixture does nothing. A stand-in
+    guard, in a process of its own (Python loads ``sitecustomize`` from
+    PYTHONPATH at startup)."""
+    pytester.makeconftest(CONFTEST)
+    pytester.makepyfile(sitecustomize=GUARD, test_case=(
+        "import socket\n"
+        "def test_leaves():\n"
+        "    try:\n"
+        "        socket.socket().connect(('203.0.113.7', 80))\n"
+        "    except OSError:\n"
+        "        pass\n"))
+    monkeypatch.setenv("PYTHONPATH", str(pytester.path))
+    monkeypatch.setenv("AIOS_NETWORK_GUARD", switch)
+    result = pytester.runpytest_subprocess("-p", "no:cacheprovider")
+    result.assert_outcomes(**outcome)
+    assert (result.ret != 0) == (switch == "1")
