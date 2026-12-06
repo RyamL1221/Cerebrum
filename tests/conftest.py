@@ -211,13 +211,16 @@ def _no_kernel_config_snapshot(request, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def _no_local_model_server(monkeypatch):
+def _no_local_model_server(request, monkeypatch):
     """A results file records the Ollama server's version and its
     models' digests (AIOS Subtask 20d). No unit test asks the
     developer's server: the block then records that it could not. The
     helper's own tests install a transport of their own. (Port 11434 is
     not blocked as the kernel's is: the native Graphiti and A-MEM tests
-    use a local Ollama on purpose.)"""
+    use a local Ollama on purpose.) A ``live_kernel`` test asks the
+    real server, as it reaches the real kernel."""
+    if "live_kernel" in request.keywords:
+        return
     try:
         from benchmarks.shared_memory import local_models
     except Exception:

@@ -110,6 +110,25 @@ def test_only_ollama_models_are_declared_each_with_its_roles():
                                  None, {"embedding": MagicMock()}) == {}
     assert local_models.declared([], "ollama_chat/llama3.1:8b", {}) == {
         "ollama_chat/llama3.1:8b": ["judge"]}
+    # Every assistant entry, not the first only.
+    two = ASSISTANT + [{"name": "llama3.1:8b", "backend": "ollama"}]
+    assert local_models.declared(two, None, {}) == {
+        "ollama/qwen2.5:7b": ["assistant"],
+        "ollama/llama3.1:8b": ["assistant"]}
+
+
+def test_a_tags_entry_is_found_by_name_or_by_model_first_one_wins(
+        monkeypatch):
+    tags = {"models": [
+        {"model": "qwen2.5:7b", "digest": QWEN},          # no name
+        {"name": "nomic-embed-text:latest", "digest": NOMIC},  # no model
+        {"name": "qwen2.5:7b", "digest": "later-entry"},
+    ]}
+    monkeypatch.setattr(local_models, "_get_json", server(tags=tags))
+    block = local_models.snapshot({"ollama/qwen2.5:7b": ["assistant"],
+                                   "ollama/nomic-embed-text": ["embedding"]})
+    assert block["models"]["ollama/qwen2.5:7b"]["digest"] == QWEN
+    assert block["models"]["ollama/nomic-embed-text"]["digest"] == NOMIC
 
 
 def test_a_tag_is_the_name_without_its_prefix_latest_when_untagged():
@@ -141,7 +160,11 @@ def test_a_model_the_server_does_not_list_is_named(monkeypatch):
     assert block["models"]["ollama/llama3.1:8b"] == {
         "roles": ["judge"], "tag": None, "digest": None,
         "error": "llama3.1:8b is not in /api/tags"}
-    assert block["error"] is None and block["ollama_version"] == "0.40.16"
+    # In the block's error too, so a reader of the one field, and the
+    # cell's log, sees a missing digest.
+    assert block["error"] == \
+        "ollama/llama3.1:8b: llama3.1:8b is not in /api/tags"
+    assert block["ollama_version"] == "0.40.16"
 
 
 def test_a_run_with_no_local_model_still_records_the_version(monkeypatch):
@@ -369,3 +392,78 @@ def test_a_stored_file_keeps_its_own_block_and_an_old_one_has_none(
     again = ExperimentMetadata.model_validate_json(meta.model_dump_json())
     assert again.local_models == block
     assert again.model_copy(update={"rejudge": {}}).local_models == block
+
+
+def test_the_cells_log_names_the_block_and_warns_on_an_error(
+        tmp_path, monkeypatch, caplog):
+    import logging
+
+    runner = orchestrator(tmp_path, assistant_llms=ASSISTANT, judge=False)
+    monkeypatch.setattr(local_models, "_get_json", server())
+    with caplog.at_level(logging.INFO, logger=run_evaluation.logger.name):
+        runner._local_models(KERNEL)
+    lines = [(r.levelno, r.getMessage()) for r in caplog.records
+             if "local models:" in r.getMessage()]
+    assert lines == [(logging.INFO, local_models.summary(
+        local_models.snapshot(local_models.declared(ASSISTANT, None, KERNEL),
+                              local_models.base_url(KERNEL))))]
+    caplog.clear()
+    monkeypatch.setattr(local_models, "_get_json", server(tags={"models": []}))
+    with caplog.at_level(logging.INFO, logger=run_evaluation.logger.name):
+        runner._local_models(KERNEL)
+    assert [r.levelno for r in caplog.records
+            if "local models:" in r.getMessage()] == [logging.WARNING]
+
+
+def test_the_legacy_condition_file_records_the_block(tmp_path, monkeypatch):
+    """The ``--condition`` path writes results.json itself (the source
+    check above pins that it sets the block; this, that the file holds
+    it)."""
+    from tests.agents.test_judge_prompt_v2 import PROFILE, TASK
+
+    monkeypatch.setattr(local_models, "_get_json", server())
+    monkeypatch.setattr(models, "_config_snapshot", lambda: dict(KERNEL))
+    trial_data = models.SyntheticTrialData(
+        profile=PROFILE, task_context=TASK, follow_up_query="q",
+        plausible_actions=["a"], user_id="u")
+    with patch("benchmarks.shared_memory.run_evaluation."
+               "SyntheticDataGenerator") as generator, \
+            patch("benchmarks.shared_memory.run_evaluation."
+                  "AgentPipeline") as pipeline:
+        generator.return_value.generate_trial_data.return_value = trial_data
+        pipeline.return_value.run_trial.return_value = PipelineResult(
+            profile_result={}, task_result={}, assistant_result={},
+            assistant_response="r", latency_seconds=1.0)
+        runner = EvaluationOrchestrator(
+            trials=1, output_dir=str(tmp_path), write_csv=False,
+            condition="phase1", assistant_llms=ASSISTANT, judge=False)
+        runner.run()
+    data = json.loads((tmp_path / "results.json").read_text())
+    block = data["experiment_metadata"]["local_models"]
+    assert block["ollama_version"] == "0.40.16"
+    assert block["models"]["ollama/qwen2.5:7b"]["digest"] == QWEN
+
+
+def test_a_rejudged_file_keeps_its_sources_block():
+    """``rejudge.py`` re-validates a stored file and writes a new one:
+    the block is the source run's, not the re-judge's."""
+    from benchmarks.shared_memory import rejudge
+    from benchmarks.shared_memory.judge import make_judge
+    from benchmarks.shared_memory.models import ExperimentResults
+
+    block = {"server": "ollama", "ollama_version": "0.40.11",
+             "models": {"ollama/qwen2.5:7b": {"roles": ["assistant"],
+                                              "tag": "qwen2.5:7b",
+                                              "digest": QWEN}},
+             "error": None}
+    source = ExperimentResults.model_validate({
+        "experiment_metadata": {
+            "trials_per_condition": 1, "timestamp": "t", "kernel_url": "u",
+            "conditions_run": ["kernel_shared"], "config_snapshot": {},
+            "git_commit": None, "kernel_git_commit": None,
+            "local_models": block},
+        "conditions": []})
+    judge = make_judge(None, [{"name": "gpt-4o", "backend": "azure"}], 1)
+    meta = rejudge.rejudged_metadata(source, judge, "src.json", None)
+    assert meta.local_models == block
+
