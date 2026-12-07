@@ -467,3 +467,15 @@ def test_a_rejudged_file_keeps_its_sources_block():
     meta = rejudge.rejudged_metadata(source, judge, "src.json", None)
     assert meta.local_models == block
 
+
+
+@pytest.mark.parametrize("tags, message", [
+    ({}, "no models list"),
+    ({"models": [{"name": "qwen2.5:7b", "digest": ""}]}, "/api/tags"),
+])
+def test_a_tags_reply_without_a_list_or_a_digest_is_an_error(
+        monkeypatch, tags, message):
+    monkeypatch.setattr(local_models, "_get_json", server(tags=tags))
+    block = local_models.snapshot({"ollama/qwen2.5:7b": ["assistant"]})
+    assert block["models"]["ollama/qwen2.5:7b"]["digest"] is None
+    assert message in block["error"]

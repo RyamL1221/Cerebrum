@@ -576,3 +576,19 @@ def test_a_list_of_items_missing_from_one_run_is_structure(tmp_path):
     found, _ = differing(tmp_path, change)
     assert found == {"state": 1, "structure": 1}
 
+
+
+def test_a_server_only_one_run_recorded_is_expected_metadata(tmp_path):
+    """A version or digest one run recorded as None is not a setting
+    both runs recorded (``compare_metadata``'s docstring)."""
+    known = {"ollama_version": "0.40.16", "models": {
+        "ollama/qwen2.5:7b": {"digest": "845d"}}}
+    unknown = {"ollama_version": None, "models": {
+        "ollama/qwen2.5:7b": {"digest": None}}}
+    settings, expected = bc.compare_metadata(
+        metadata("r1", local_models=known),
+        metadata("run-two", local_models=unknown))
+    paths = {e["path"] for e in expected}
+    assert "local_models.ollama_version" in paths
+    assert "local_models.models.ollama/qwen2.5:7b.digest" in paths
+    assert not [e for e in settings if e["path"].startswith("local_models")]
