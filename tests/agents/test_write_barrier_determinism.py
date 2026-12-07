@@ -18,7 +18,7 @@ Approach:
   (set equality, ignoring rank ties handled by the existing tie-breaker)
 
 Uses lower timeout values for test speed:
-- barrier_timeout_ms = 500 ms
+- barrier_timeout_ms = 1000 ms
 - poll_interval_ms = 10 ms
 - Latencies drawn from [10, 400] ms (all within timeout)
 
@@ -264,8 +264,10 @@ def test_determinism_under_latency_permutation(latencies_ms):
     """
     # Above every latency (at most 400 ms) with 600 ms for a loaded
     # machine's scheduling (500 ms failed under load; known issue 35,
-    # AIOS DEV_STATUS), and still caught: a barrier that gives up at half
-    # its timeout. A passing run waits only the latencies.
+    # AIOS DEV_STATUS). A barrier that gives up before the slowest write
+    # is indexed (before about 400 ms, 40% of its timeout) is caught; one
+    # that gives up later but early is not. A passing run waits only the
+    # latencies.
     barrier_timeout_ms = 1000
     poll_interval_ms = 10
 

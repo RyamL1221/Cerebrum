@@ -4,12 +4,12 @@
 
 This test verifies that when Mem0 indexing latency exceeds the configured
 barrier_timeout_ms, the write barrier:
-1. Returns within barrier_timeout_ms + poll_interval_ms + small_slack (bounded wait)
+1. Returns within barrier_timeout_ms + poll_interval_ms + slack (bounded wait)
 2. Emits a structured write_barrier_timeout warning with user_id and residual_pending
 3. Allows retrieval to proceed (no exception, no hang)
 
 Uses lower timeout/poll values for test speed:
-- barrier_timeout_ms = 100 ms
+- barrier_timeout_ms = 400 ms (slack 150 ms)
 - poll_interval_ms = 10 ms
 - Mem0 fake latencies: 1000–2000 ms (always exceed timeout)
 
@@ -203,7 +203,7 @@ class WarningCapture(logging.Handler):
 _slow_latency_strategy = st.integers(min_value=1000, max_value=2000)
 
 # Strategy: 1-3 write sequences (keep small for speed since each test
-# involves real sleeps up to ~110ms for the barrier timeout)
+# involves real sleeps up to ~410 ms for the barrier timeout)
 _num_writes_strategy = st.integers(min_value=1, max_value=3)
 
 
