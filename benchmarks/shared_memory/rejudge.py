@@ -215,13 +215,23 @@ def rejudge_in_batch(
     judge: HybridJudge,
     judge_model: Optional[str],
     evaluate=batch_evaluate,
+    subset=None,
 ) -> Dict[str, ExperimentResults]:
     """Re-judge many experiments (source -> experiment) with the second
-    judge in one Message Batch."""
+    judge in one Message Batch. ``subset``, when given, maps a
+    condition's trial indices to those judged (the grid's fixed subset,
+    ``judge.second_judge_users``; Subtask 22); the others are kept as
+    they are."""
     items: Dict[str, Dict[str, Any]] = {}
     for source, experiment in experiments.items():
         for ci, result in enumerate(experiment.conditions):
+            chosen = None
+            if subset is not None:
+                chosen = set(subset(sorted(
+                    t.trial_index for t in result.trials)))
             for ti, trial in enumerate(result.trials):
+                if chosen is not None and trial.trial_index not in chosen:
+                    continue
                 if not trial.failed:
                     items[f"{len(items)}"] = {"key": (source, ci, ti),
                                               **judge_inputs(trial)}
@@ -274,7 +284,13 @@ def main(argv=None) -> None:
     which.add_argument("--judge-model")
     parser.add_argument("--repeats", type=int, default=1)
     parser.add_argument("--workers", type=int, default=4)
+    parser.add_argument(
+        "--second-judge-subset", action="store_true",
+        help="the second judge scores only the users of the grid's fixed "
+             "subset (judge.second_judge_users, AIOS docs/FULL_GRID.md)")
     args = parser.parse_args(argv)
+    if args.second_judge_subset and args.judge != SECOND_JUDGE:
+        parser.error("--second-judge-subset is the second judge's")
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
@@ -295,7 +311,11 @@ def main(argv=None) -> None:
             continue
         todo[str(source)], targets[str(source)] = experiment, target
     if isinstance(judge.llm_judge, ClaudeJudge):
-        results = rejudge_in_batch(todo, judge, label)
+        from benchmarks.shared_memory.judge import second_judge_users
+
+        extra = ({"subset": second_judge_users}
+                 if args.second_judge_subset else {})
+        results = rejudge_in_batch(todo, judge, label, **extra)
     else:
         results = {}
         for source, experiment in todo.items():

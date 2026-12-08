@@ -483,3 +483,27 @@ def test_a_rejudged_file_with_a_failed_trial_is_not_complete(tmp_path):
     assert not rejudge.complete(path, 2)
     path.write_text(experiment([trial(0), trial(1)]).model_dump_json())
     assert rejudge.complete(path, 2)
+
+
+def test_rejudge_in_batch_can_judge_the_grids_subset_only():
+    """``--second-judge-subset`` (Subtask 22, the second judge's cost as
+    costed): the second judge scores the users FULL_GRID.md's fixed
+    subset names (``judge.second_judge_users``), per file."""
+    from benchmarks.shared_memory.judge import second_judge_users
+
+    second, out = judged_by(SECOND_JUDGE, 4)
+    seen = []
+
+    def evaluate(judge_, items):
+        seen.append(len(items))
+        return {item_id: out for item_id in items}
+
+    users = list(range(30))
+    files = {"x": experiment([trial(i) for i in users])}
+    done = rejudge.rejudge_in_batch(files, second, SECOND_JUDGE, evaluate,
+                                    subset=second_judge_users)
+    chosen = second_judge_users(users)
+    assert seen == [len(chosen)] == [9]
+    judged = [t.trial_index for t in done["x"].conditions[0].trials
+              if t.judges]
+    assert judged == chosen
