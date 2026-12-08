@@ -300,3 +300,19 @@ def test_fc11_flags_a_different_prompt_under_the_same_block():
     checks = sr.functional(lg, meta, november, "v1")
     assert not checks["FC11"]["pass"]
     assert checks["FC11"]["different_prompt"] == [1]
+
+
+def test_a_judge_of_a_subset_is_scored_on_its_users():
+    """The second judge scores the grid's fixed subset only: its judged
+    gaps are over those users, not dropped for the others."""
+    lg = cells(0.0, 0.8, n=6, shared_missing=0, replicated_missing=0)
+    for (locus, level), cell in lg.items():
+        for i, t in cell.items():
+            if i in (1, 3):
+                base = 4.0 if locus == "shared" and level == 2 else 3.0
+                t["judges"] = {"second": {"llm": {
+                    "profile": base, "integration": base}}}
+    result = sr.judged(lg, "second")
+    assert result["profile"]["h2"]["n"] == 2
+    assert result["profile"]["h2"]["mean"] == 1.0
+    assert result["integration"]["did"]["mean"] == 1.0
