@@ -56,6 +56,7 @@ from benchmarks.shared_memory.conditions import (
     CONDITIONS,
     KERNEL_INJECTION_CONDITIONS,
     AGENT_MANAGED_CONDITIONS,
+    LANGGRAPH_CONDITIONS,
     NATIVE_CONDITIONS,
     REPLICATED_CONDITIONS,
     canonical_condition,
@@ -465,7 +466,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--method",
         type=canonical_condition,
         choices=[
-            *CONDITIONS, *NATIVE_CONDITIONS, *REPLICATED_CONDITIONS, "all",
+            *CONDITIONS, *NATIVE_CONDITIONS, *REPLICATED_CONDITIONS,
+            *LANGGRAPH_CONDITIONS, "all",
         ],
         default="kernel_shared",
         help=(
@@ -1153,6 +1155,7 @@ class EvaluationOrchestrator:
             "variants_not_applied": getattr(
                 pipeline_result, "variants_not_applied", {}) or {},
             "judge_free": getattr(pipeline_result, "judge_free", None),
+            "runtime": getattr(pipeline_result, "runtime", None),
         }
         if pipeline_result.writer_failed:
             # A writer stored nothing (Subtask 9): counted, not scored.
@@ -1748,6 +1751,15 @@ class EvaluationOrchestrator:
             run_settings=self._run_settings(),
             run_id=self._recorded_run_id(),
         )
+        cell = getattr(pipeline, "_langgraph_cell", None) \
+            if methods_to_run else None
+        if cell is not None:
+            # A LangGraph cell (Subtask 22): no kernel ran; its settings
+            # are the layer's report, from the same memory block.
+            metadata.config_snapshot = dict(cell.report)
+            metadata.run_settings = {**metadata.run_settings,
+                                     "runtime": cell.runtime_record()}
+            cell.close()
         metadata.local_models = self._local_models(metadata.config_snapshot)
 
         experiment = ExperimentResults(
@@ -1807,7 +1819,18 @@ def main():
         )
     if args.provider:
         check_kernel_provider(kernel_url, args.provider)
-    if args.condition is None:
+    langgraph = canonical_condition(args.method) in LANGGRAPH_CONDITIONS
+    if langgraph:
+        # No kernel runs during a LangGraph cell (Subtask 22, FC2).
+        if args.provider or not args.no_judge:
+            raise SystemExit(
+                f"{args.method} runs without a kernel: no --provider, and "
+                "--no-judge (the judge is called later, through rejudge.py)")
+        if dataset_spec is not None and dataset_spec.version == 2:
+            raise SystemExit(f"{args.method} runs benchmark v1 only")
+        from benchmarks.shared_memory.langgraph_cell import check_no_kernel
+        check_no_kernel(kernel_url)
+    elif args.condition is None:
         check_kernel_mode(kernel_url, canonical_condition(args.method))
     preflight = None
     if dataset_spec is not None and dataset_spec.version == 2:

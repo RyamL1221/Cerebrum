@@ -583,6 +583,8 @@ class TrialResult(BaseModel):
     variants_applied: Dict[str, str] = {}
     variants_not_applied: Dict[str, str] = {}
     judge_free: Optional[JudgeFreeMeasures] = None
+    # A LangGraph cell's runtime record (Subtask 22); None for AIOS.
+    runtime: Optional[Dict[str, Any]] = None
     # Benchmark v2 (AIOS docs/BENCHMARK_V2.md, "Harness"): the user's
     # run-scoped id, the negative control the trial ran under, each
     # writer session, each probe, and what the revokes left behind.
