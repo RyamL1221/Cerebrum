@@ -115,3 +115,47 @@ def test_a_scored_heterogeneity_run_needs_the_schedule():
 def test_the_schedule_must_name_the_dataset():
     with pytest.raises(ValueError, match="pilot_v1"):
         orchestrator(1, "kernel_shared", dataset="users_v1")
+
+
+# -- Subtask 22's extension schedule (AIOS docs/SECOND_RUNTIME.md, "The
+# extension, if MIXED"): users_v1's 150 users, the 30-user design in
+# five blocks from the same seeded stream.
+
+def test_the_150_user_schedule_keeps_the_design_in_every_slot():
+    schedule = ps.generate(users=150)
+    assert schedule["users"] == 150 and schedule["dataset"] == "users_v1"
+    level1 = schedule["levels"]["1"]
+    pairs = Counter((row["stratum"], code) for row in level1
+                    for code in row["variants"].values())
+    assert set(pairs.values()) == {15} and len(pairs) == 10
+    level2 = schedule["levels"]["2"]
+    assert len(level2) == 150 and len(schedule["levels"]["0"]) == 150
+    strata = Counter(row["stratum"] for row in level2)
+    assert strata == {"writer_only": 75, "one_of_each": 75}
+    for row in level2:
+        variants = row["variants"]
+        consumer = variants.get(CONSUMER)
+        writers = [c for a, c in variants.items() if a != CONSUMER]
+        if consumer == "V3":
+            assert writers[0] in ("V1", "V3")
+        if consumer in ("V2", "V4"):
+            assert "V5" not in writers
+    slots = Counter((agent, code) for row in level2
+                    if row["stratum"] == "one_of_each"
+                    for agent, code in row["variants"].items()
+                    if agent == CONSUMER)
+    assert set(slots.values()) == {15}
+
+
+def test_the_30_user_schedule_is_unchanged_by_the_option():
+    assert ps.dumps(ps.generate(users=30)) == ps.PATH.read_text()
+
+
+def test_the_committed_150_user_schedule_is_the_generators():
+    assert ps.dumps(ps.generate(users=150)) == ps.path_for(150).read_text()
+
+
+@pytest.mark.parametrize("users", [0, 45, -30])
+def test_the_user_count_is_a_positive_multiple_of_30(users):
+    with pytest.raises(ValueError):
+        ps.generate(users=users)
