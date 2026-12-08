@@ -134,3 +134,21 @@ def test_a_failed_call_leaves_the_item_unlabelled(tmp_path):
     done = lj.judge_kernel("primary", items, tmp_path / "l.jsonl", "u",
                            chat=chat, retries=1)
     assert done == {}
+
+
+def test_judging_needs_the_users_approval(monkeypatch, tmp_path):
+    """Standing rule 7: no paid judge call without the user's yes for
+    the window (JUDGE_SPEND_APPROVED=1); ``cost`` makes no call."""
+    monkeypatch.delenv("JUDGE_SPEND_APPROVED", raising=False)
+    monkeypatch.setattr(lj, "judge_kernel", lambda *a, **k: pytest.fail(
+        "a judge ran without approval"))
+    monkeypatch.setattr(lj.lme, "load_derived",
+                        lambda: ({}, [dict(_records()["q1"],
+                                           question_id="q1")]))
+    cell = tmp_path / "results_kernel_h0.json"
+    cell.write_text(json.dumps(_cell([("q1", "a")])))
+    assert lj.main(["cost", "--cells", str(cell)]) == 0
+    with pytest.raises(SystemExit) as stop:
+        lj.main(["judge", "--cells", str(cell), "--out",
+                 str(tmp_path / "l.jsonl")])
+    assert stop.value.code == 3

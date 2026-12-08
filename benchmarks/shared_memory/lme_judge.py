@@ -25,6 +25,7 @@ import ast
 import hashlib
 import json
 import logging
+import os
 import sys
 import time
 from datetime import datetime, timezone
@@ -290,6 +291,12 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 0
     if args.out is None:
         ap.error("judge needs --out")
+    # Standing rule 7: every judge here is paid; the user approves each
+    # window (the driver sets this only with that yes).
+    if os.environ.get("JUDGE_SPEND_APPROVED") != "1":
+        print("judging spends on a paid API: it needs the user's "
+              "approval for this window (JUDGE_SPEND_APPROVED=1)")
+        raise SystemExit(3)
     if JUDGES[args.judge]["kind"] == "kernel":
         done = judge_kernel(args.judge, items, args.out, args.kernel_url)
     else:
