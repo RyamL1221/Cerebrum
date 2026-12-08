@@ -24,12 +24,16 @@ MEMORY_TYPE_PROFILE = "profile"
 MEMORY_TYPE_TASK_CONTEXT = "task_context"
 # The calendar writer's rows (benchmark v2, AIOS docs/BENCHMARK_V2.md).
 MEMORY_TYPE_CALENDAR = "calendar"
+# An outside benchmark's rows (LongMemEval, Subtask 21, AIOS
+# docs/EXTERNAL_BENCHMARK.md, decision 7): one type for every row, which
+# the library's formatter ranks alike and passes through as text.
+MEMORY_TYPE_HISTORY = "history"
 
 
 _VALID_SHARING_POLICIES = {POLICY_PRIVATE, POLICY_SHARED}
 _VALID_MEMORY_TYPES = {
     MEMORY_TYPE_PROFILE, MEMORY_TYPE_TASK_CONTEXT, MEMORY_TYPE_CALENDAR,
-    MEMORY_TYPE_CONVERSATION,
+    MEMORY_TYPE_CONVERSATION, MEMORY_TYPE_HISTORY,
 }
 
 
@@ -45,7 +49,7 @@ def build_memory_metadata(
     Args:
         owner_agent: The agent_name of the creating agent. Must be non-empty.
         user_id: Identifier for the user. Must be non-empty.
-        memory_type: One of "profile", "task_context", "calendar",
+        memory_type: One of "profile", "task_context", "calendar", "history",
             "conversation".
         sharing_policy: "private" (default) or "shared".
         **extra: Additional provider-specific keys.
@@ -392,6 +396,13 @@ def v2_structured(event: Dict[str, Any]) -> str:
     if event.get("type") == "base" and isinstance(event.get("fields"),
                                                     dict):
         return structured(event["fields"])
+    if event.get("memory_type") == MEMORY_TYPE_HISTORY:
+        # A LongMemEval turn (Subtask 21, decision 10): its event id and
+        # its text, so V5 changes the row's form, not its content.
+        return _json.dumps({
+            FIELD_FACT_KEY: event.get(FIELD_FACT_KEY),
+            "utterance": event.get("utterance"),
+        }, sort_keys=True)
     return _json.dumps({
         FIELD_FACT_KEY: event.get(FIELD_FACT_KEY),
         "value": event.get("value"),
