@@ -225,3 +225,16 @@ def test_the_reported_measures():
     assert "did" in result["shared_minus_native"]["profile"]
     assert "leak_rate_h2" in result["rule"]["invariants"]["shared"]
     assert "H2 − H0" in sr.markdown(result)
+
+
+def test_a_writers_error_is_a_failed_trial():
+    """A shared writer's caught error (the layer raised after a valid
+    extraction) leaves its answer in the trial's runtime record."""
+    lg = cells(0.0, 0.8)
+    for level in (0, 2):
+        lg[("native", level)] = dict(lg[("replicated", level)])
+    lg[("shared", 0)][2] = {**lg[("shared", 0)][2], "runtime": {
+        "stored": {"profile_agent": "Error: layer down",
+                   "task_agent": "I work on X."}}}
+    with pytest.raises(sr.Incomplete):
+        sr.check_complete(lg, 30, "LangGraph")
