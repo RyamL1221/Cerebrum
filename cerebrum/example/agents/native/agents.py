@@ -798,6 +798,19 @@ class NativeAssistantAgent:
         }
         return kept, counts
 
+    def _chat(self, messages: List[dict]) -> Optional[dict]:
+        """The model's reply to ``messages``: the kernel's ``llm_chat``
+        (the kernel serves the LLM calls only). The LangGraph
+        reproduction's agents call their own client instead (Subtask
+        22, AIOS docs/SECOND_RUNTIME.md)."""
+        return llm_chat(
+            agent_name=self.agent_name,
+            messages=messages,
+            base_url=config.get_kernel_url(),
+            llms=self.llms,
+            user_id=self.user_id,
+        )
+
     def run(self, task_input: str) -> dict:
         """Answer one query. The timing keys are the kernel's
         (``barrier_wait_ms`` is 0: there is no barrier); the backend's
@@ -824,13 +837,7 @@ class NativeAssistantAgent:
             {"role": "user", "content": task_input},
         ]
         formatted = time.perf_counter()
-        response = llm_chat(
-            agent_name=self.agent_name,
-            messages=messages,
-            base_url=config.get_kernel_url(),
-            llms=self.llms,
-            user_id=user_id,
-        )
+        response = self._chat(messages)
         answer = response["response"]["response_message"] if response else ""
         answered = time.perf_counter()
 

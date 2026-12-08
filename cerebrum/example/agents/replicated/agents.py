@@ -401,6 +401,19 @@ class ReplicatedAssistantAgent:
         uid = require_user_id(user_id or self.user_id)
         return listed_rows(self.memory.list_own(self.agent_name, uid))
 
+    def _chat(self, messages: List[dict]) -> Optional[dict]:
+        """The model's reply to ``messages``: the kernel's ``llm_chat``
+        (the kernel serves the LLM calls only). The LangGraph
+        reproduction's agents call their own client instead (Subtask
+        22, AIOS docs/SECOND_RUNTIME.md)."""
+        return llm_chat(
+            agent_name=self.agent_name,
+            messages=messages,
+            base_url=config.get_kernel_url(),
+            llms=self.llms,
+            user_id=self.user_id,
+        )
+
     def run(self, task_input: str) -> dict:
         """Answer one query. The timing keys are the kernel's; the
         backend's own token usage for the trial, writers included, is
@@ -420,13 +433,7 @@ class ReplicatedAssistantAgent:
             self.agent_name, messages, user_id=user_id, **session
         )
         injected = time.perf_counter()
-        response = llm_chat(
-            agent_name=self.agent_name,
-            messages=messages,
-            base_url=config.get_kernel_url(),
-            llms=self.llms,
-            user_id=user_id,
-        )
+        response = self._chat(messages)
         answer = response["response"]["response_message"] if response else ""
         answered = time.perf_counter()
 
