@@ -29,6 +29,11 @@ LOCUS_BACKEND = {
     "native_graphiti": ("native", "graphiti"),
     "replicated_amem": ("replicated", "amem"),
     "native_amem": ("native", "amem"),
+    # Subtask 22's LangGraph cells, read as the AIOS cells of their locus
+    # (the shared layer as the kernel's).
+    "lg_shared_inhouse": ("kernel", "inhouse"),
+    "lg_replicated_inhouse": ("replicated", "inhouse"),
+    "lg_native_inhouse": ("native", "inhouse"),
 }
 DELTAS = ("memories_missing", "raw_payload_rows")
 COLUMNS = (

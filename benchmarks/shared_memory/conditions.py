@@ -23,6 +23,15 @@ NATIVE_CONDITIONS = ("native_mem0", "native_inhouse", "native_graphiti",
 REPLICATED_CONDITIONS = ("replicated_mem0", "replicated_inhouse",
                          "replicated_graphiti", "replicated_amem")
 
+# The LangGraph cells of Subtask 22 (AIOS docs/SECOND_RUNTIME.md): the
+# library's shared layer, and the replicated and native agents, on
+# LangGraph. No kernel runs; their locus reads as the AIOS cells'.
+LANGGRAPH_CONDITIONS = ("lg_shared_inhouse", "lg_replicated_inhouse",
+                        "lg_native_inhouse")
+LANGGRAPH_LOCI = {"lg_shared_inhouse": "kernel",
+                  "lg_replicated_inhouse": "replicated",
+                  "lg_native_inhouse": "native"}
+
 # Conditions whose agents manage memory themselves.
 AGENT_MANAGED_CONDITIONS = NATIVE_CONDITIONS + REPLICATED_CONDITIONS
 
@@ -36,6 +45,8 @@ def locus_of(condition: str) -> str:
     (the backend's own SDK, in each agent), or ``none`` (no memory
     system: the context-in-prompt baselines)."""
     condition = canonical_condition(condition)
+    if condition in LANGGRAPH_LOCI:
+        return LANGGRAPH_LOCI[condition]
     if condition in KERNEL_INJECTION_CONDITIONS:
         return "kernel"
     if condition in REPLICATED_CONDITIONS:

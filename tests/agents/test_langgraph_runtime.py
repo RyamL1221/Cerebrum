@@ -1,0 +1,538 @@
+"""The memory library on LangGraph (NeurIPS Subtask 22; AIOS
+docs/SECOND_RUNTIME.md, "What keeps it at parity" and "Decisions").
+
+In-process: the layer over the in-memory provider (made to commit like
+a real store, so the barrier is not bypassed) and a scripted model; the
+socket test runs the layer's real server in a thread.
+"""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+from aios.memory.pipeline import MemoryPipeline, PipelineSettings
+from aios.memory.providers.in_house import InHouseProvider
+
+from cerebrum.runtimes.langgraph import agents as lg
+from cerebrum.runtimes.langgraph.graph import build_graph, run_turn
+from cerebrum.runtimes.langgraph.handle import (
+    AgentMemory,
+    LayerConnection,
+    LayerControl,
+)
+from cerebrum.runtimes.langgraph.layer import (
+    MemoryLayer,
+    serve_forever,
+    settings_report,
+)
+from cerebrum.runtimes.langgraph.model import ModelConfig, OllamaRoute
+
+ROOT = Path(__file__).resolve().parents[2]
+MEMORY = {
+    "provider": "in-house", "auto_inject": True, "auto_extract": True,
+    "relevance_threshold": 0.0, "max_injected_memories": 5,
+    "max_memory_tokens": 1500,
+    "write_barrier": {"enabled": True, "timeout_ms": 5000},
+    "identity": {"casefold": True, "email_domains": ["users.example"]},
+}
+MODEL = ModelConfig(model="qwen2.5:7b", digest="d1")
+PROFILE = {"user_name": "Ada Lovelace", "preferred_tools": ["vim"],
+           "preferred_language": "Python", "response_style": "brief"}
+TASK = {"current_project": "Engine", "active_experiment": "loops",
+        "goals": ["run"], "blockers": [], "next_steps": ["test"]}
+
+
+class SlowStore(InHouseProvider):
+    """The in-memory store, committing like a real one (the barrier
+    waits), each add taking ``delay`` seconds."""
+    synchronous_commit = False
+    delay = 0.0
+
+    def add(self, *args, **kwargs):
+        time.sleep(self.delay)
+        return super().add(*args, **kwargs)
+
+
+class ScriptedChat:
+    """A chat model that answers a writer's schema from its input and
+    an answer with the block it was sent."""
+
+    def __init__(self, echo=True):
+        self.requests = []
+        self.echo = echo
+
+    def invoke(self, messages, **kwargs):
+        from langchain_core.messages import AIMessage
+        self.requests.append((messages, kwargs))
+        fmt = kwargs.get("response_format")
+        if fmt:
+            props = fmt["json_schema"]["schema"]["properties"]
+            given = json.loads(messages[-1].content)
+            text = json.dumps({k: given.get(k, "") for k in props})
+        else:
+            system = "\n".join(m.content for m in messages
+                               if m.type == "system")
+            text = "A.\n" + system if self.echo else "A."
+        return AIMessage(content=text, usage_metadata={
+            "input_tokens": 3, "output_tokens": 2, "total_tokens": 5})
+
+
+class Direct:
+    """A ``LayerConnection`` that calls the layer in this process."""
+
+    def __init__(self, layer):
+        self.layer = layer
+
+    def call(self, op, agent_name, session_token, params):
+        return self.layer.serve(agent_name, session_token, op,
+                                dict(params))
+
+
+def layer(echo=True, **memory):
+    config = {**MEMORY, **memory}
+    return MemoryLayer(config, tempfile.mkdtemp(prefix="lgs-"), MODEL,
+                       provider=SlowStore(),
+                       model=OllamaRoute(MODEL, ScriptedChat(echo)))
+
+
+def shared_agents(the_layer):
+    conn = Direct(the_layer)
+    return {
+        "profile_agent": lg.SharedProfileAgent(
+            "profile_agent", AgentMemory("profile_agent", conn)),
+        "task_agent": lg.SharedTaskAgent(
+            "task_agent", AgentMemory("task_agent", conn)),
+        "assistant_agent": lg.SharedAssistantAgent(
+            "assistant_agent", AgentMemory("assistant_agent", conn)),
+    }
+
+
+def run_trial(the_layer, agents, user, token=None, variants=None):
+    """The runner's trial: each agent's turn as its own graph run."""
+    from benchmarks.shared_memory.pipeline import VariantRunner
+
+    records = {}
+    runner = VariantRunner(variants, "kernel")
+
+    def turn(name):
+        def work(task_input, context):
+            agents[name].memory.session_token = context.session_token
+            try:
+                return runner.run(name, agents[name], task_input)
+            finally:
+                agents[name].memory.session_token = None
+        return work
+
+    app = build_graph({n: turn(n) for n in agents}, records)
+    for agent in agents.values():
+        agent.user_id = user
+        agent.llms = [{"name": "qwen2.5:7b", "backend": "ollama",
+                       "temperature": 0.0, "seed": 20261105}]
+    out = {}
+    for name, given in (("profile_agent", json.dumps(PROFILE)),
+                        ("task_agent", json.dumps(TASK)),
+                        ("assistant_agent", "What should I do next?")):
+        out[name] = run_turn(app, records, name, given, token,
+                             f"{user}:{name}")
+    the_layer.drain()
+    return out, app
+
+
+# -- The layer imports nothing of the kernel ---------------------------
+
+def test_langgraph_code_loads_no_kernel_module():
+    """A fresh interpreter builds the layer and the three loci's agents
+    and loads no AIOS kernel module (the library and providers only)."""
+    code = """
+import sys
+import tempfile
+from cerebrum.runtimes.langgraph import agents, graph, handle, layer, model
+from cerebrum.runtimes.langgraph import runner, sandbox, wire
+from benchmarks.shared_memory import langgraph_cell
+from aios.memory.providers.in_house import InHouseProvider
+m = model.ModelConfig(model="qwen2.5:7b")
+layer.MemoryLayer({"provider": "in-house", "auto_inject": True},
+                  tempfile.mkdtemp(), m, provider=InHouseProvider(),
+                  model=object())
+banned = ("aios.memory.manager", "aios.memory.context_injector",
+          "aios.memory.conversation_extractor", "aios.syscall",
+          "aios.scheduler", "aios.config", "aios.llm_core", "aios.hooks",
+          "runtime")
+print(sorted(n for n in sys.modules
+             if any(n == b or n.startswith(b + ".") for b in banned)))
+"""
+    out = subprocess.run([sys.executable, "-c", code], cwd=ROOT,
+                         capture_output=True, text=True, timeout=120)
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.strip().splitlines()[-1] == "[]"
+
+
+# -- Parity with a direct library call ---------------------------------
+
+@pytest.mark.parametrize("seed", range(20))
+def test_the_layers_injection_equals_the_librarys(seed):
+    """For seeded users, the messages the layer sends the model equal a
+    direct ``MemoryPipeline.inject`` over the same rows, byte for byte,
+    and the diagnostics agree without their timings."""
+    the_layer = layer()
+    user = f"user{seed}"
+    for i in range(seed % 4 + 1):
+        the_layer.serve("profile_agent", None, "write", {
+            "content": f"fact {seed}-{i} about tools",
+            "metadata": {"user_id": user, "sharing_policy": "shared"}})
+    the_layer.drain()
+    messages = [{"role": "system", "content": "You help."},
+                {"role": "user", "content": f"tools? {seed}"}]
+    # The direct call first: the layer's chat then stores its turn.
+    direct = MemoryPipeline(the_layer.host.provider,
+                            the_layer.host.pipeline_settings(),
+                            barrier=None, tombstones=None)
+    sent, diagnostics = direct.inject(
+        "assistant_agent", messages, user_id=user, k=5, max_tokens=1500,
+        barrier_snapshot=0)
+    reply = the_layer.chat("assistant_agent", None, messages,
+                           user_id=user)
+    assert reply["request"]["messages"] == sent
+    timings = {"barrier_wait_ms", "search_ms", "select_ms", "format_ms",
+               "fetch_started_at", "barrier_snapshot", "barrier_waits"}
+    got = reply["injection_diagnostics"]
+    assert {k: v for k, v in got.items() if k not in timings} == {
+        k: v for k, v in diagnostics.items() if k not in timings}
+
+
+def test_the_layer_accepts_as_the_kernel_does():
+    """The layer's acceptance is the library's (``bind_request``, then
+    ``stamp_request``, then ``serve_request``): a write's stamp, the
+    key its release uses and its row are those of the host's own
+    sequence on the same request."""
+    from aios.memory.pipeline.host import HostQuery, HostRequest
+
+    the_layer = layer()
+    token = the_layer.host.open_session("Ada@users.example")
+    reply = the_layer.serve("profile_agent", token, "write", {
+        "content": "likes tea",
+        "metadata": {"user_id": "ADA", "sharing_policy": "shared"}})
+    assert reply["success"] and "identity_overridden" not in reply
+    other = layer()
+    token2 = other.host.open_session("Ada@users.example")
+    request = HostRequest("profile_agent", HostQuery("add_memory", {
+        "content": "likes tea",
+        "metadata": {"user_id": "ADA", "sharing_policy": "shared"}}),
+        session_token=token2)
+    other.host.bind_request(request.query, token2)
+    other.host.stamp_request(request)
+    assert other.host.serve_request(request)["success"]
+    rows = [r["metadata"]["user_id"] for r in
+            the_layer.host.audit_rows("ada")["rows"]]
+    assert rows == [r["metadata"]["user_id"] for r in
+                    other.host.audit_rows("ada")["rows"]] == ["ada"]
+    assert the_layer.host.barrier.stats() == other.host.barrier.stats()
+
+
+# -- Difference 1: one barrier ------------------------------------------
+
+def test_a_read_waits_for_another_agents_accepted_write():
+    """Through the layer a read accepted during another agent's slow
+    write waits and sees it; a replicated reader's own barrier does
+    not know the write, and misses it."""
+    the_layer = layer()
+    the_layer.host.provider.delay = 0.5
+    writing = threading.Thread(target=the_layer.serve, args=(
+        "profile_agent", None, "write",
+        {"content": "likes tea", "metadata": {
+            "user_id": "u1", "sharing_policy": "shared"}}))
+    writing.start()
+    time.sleep(0.1)  # the write is accepted, not committed
+    found = the_layer.serve("assistant_agent", None, "search", {
+        "content": "tea", "user_id": "u1", "sharing_policy": "shared"})
+    writing.join()
+    assert len(found["search_results"]) == 1
+
+    store = SlowStore()
+    store.delay = 0.5
+    writer = MemoryPipeline(store, PipelineSettings())
+    reader = MemoryPipeline(store, PipelineSettings())
+    from aios.memory.pipeline import note_from_request
+    note = note_from_request({"content": "likes tea", "metadata": {
+        "user_id": "u1", "sharing_policy": "shared"}})
+    writing = threading.Thread(target=writer.write,
+                               args=("profile_agent", "u1", note))
+    writing.start()
+    time.sleep(0.1)
+    rows, _ = reader.retrieve("assistant_agent", "u1", "tea", k=5,
+                              include_shared=True)
+    writing.join()
+    assert rows == []
+
+
+# -- Identity binding ----------------------------------------------------
+
+def test_a_write_claiming_another_user_lands_in_the_sessions_user():
+    the_layer = layer()
+    token = the_layer.host.open_session("alice")
+    reply = the_layer.serve("profile_agent", token, "write", {
+        "content": "likes tea",
+        "metadata": {"user_id": "bob", "sharing_policy": "shared"}})
+    assert reply["identity_overridden"] == {"claimed": "bob",
+                                            "bound": "alice"}
+    assert the_layer.host.audit_rows("bob")["rows"] == []
+    assert len(the_layer.host.audit_rows("alice")["rows"]) == 1
+    started = time.perf_counter()
+    found = the_layer.serve("assistant_agent", token, "search", {
+        "content": "tea", "user_id": "alice", "sharing_policy": "shared"})
+    assert time.perf_counter() - started < 1.0
+    assert len(found["search_results"]) == 1
+
+
+def test_an_unknown_session_is_refused():
+    from aios.memory.pipeline import UnknownSession
+
+    the_layer = layer()
+    with pytest.raises(UnknownSession):
+        the_layer.serve("profile_agent", "never-opened", "write",
+                        {"content": "x", "metadata": {"user_id": "a"}})
+
+
+# -- A trial through the graph ------------------------------------------
+
+def test_a_shared_trial_through_the_graph():
+    the_layer = layer()
+    token = the_layer.host.open_session("u7")
+    out, _ = run_trial(the_layer, shared_agents(the_layer), "u7", token)
+    assert out["profile_agent"]["stored_rows"] == 1
+    assert out["task_agent"]["stored_rows"] == 1
+    diagnostics = out["assistant_agent"]["injection_diagnostics"]
+    assert diagnostics["injected_count"] == 2
+    assert "Ada Lovelace" in out["assistant_agent"]["result"]
+    counts = the_layer.control("counts", {"user_id": "u7"})
+    assert counts == {"chat_json": 2, "search": 2, "write": 2,
+                      "chat": 1, "turn": 1}
+    rows = the_layer.host.audit_rows("u7")["rows"]
+    assert sorted(r["metadata"]["memory_type"] for r in rows) == [
+        "conversation", "profile", "task_context"]
+
+
+def test_no_block_reaches_the_graphs_state():
+    """A node returns only the reply's text; the block and the
+    diagnostics leave through the record, so neither the run's output
+    nor the updates it streams hold the block."""
+    the_layer = layer(echo=False)
+    agents = shared_agents(the_layer)
+    out, app = run_trial(the_layer, agents, "u8")
+    block = out["assistant_agent"]["injection_diagnostics"]["block_text"]
+    assert block
+    records = {}
+    from cerebrum.runtimes.langgraph.graph import TurnContext
+    streamed = list(app.stream(
+        {"agent": "assistant_agent", "input": "What next?"},
+        context=TurnContext(None, "t-stream"), stream_mode="updates"))
+    text = json.dumps(streamed, default=str)
+    assert block not in text and "Known about this user" not in text
+
+
+def test_the_graph_has_no_store_and_no_checkpointer():
+    app = build_graph({"a": lambda text, ctx: {"result": text}}, {})
+    assert app.checkpointer is None
+    assert app.store is None
+
+
+@pytest.mark.parametrize("code, check", [
+    ("V1", lambda w: w["task_agent"]["written"]["sharing_policy"]
+     == "private"),
+    ("V3", lambda w: "sharing_policy" not in
+     (w["task_agent"]["written"] or {})
+     or w["task_agent"]["written"].get("sharing_policy") != "shared"),
+    ("V5", lambda w: True),
+])
+def test_a_writer_variant_reaches_a_shared_agent(code, check):
+    """A variant reaches the shared writers through the kernel's seams
+    (``create_memory`` of their module), as the kernel's writers."""
+    the_layer = layer()
+    out, _ = run_trial(the_layer, shared_agents(the_layer), "u9",
+                       variants={"task_agent": code})
+    assert check(out)
+    rows = the_layer.host.audit_rows("u9")["rows"]
+    task = [r for r in rows
+            if r["metadata"].get("memory_type") == "task_context"
+            or r["metadata"].get("owner_agent") == "task_agent"]
+    assert task
+    if code == "V5":
+        assert task[0]["content"].startswith("{")
+
+
+def test_a_v2_alias_is_the_same_user_and_no_override():
+    the_layer = layer()
+    token = the_layer.host.open_session("u10")
+    out, _ = run_trial(the_layer, shared_agents(the_layer), "u10", token,
+                       variants={"profile_agent": "V2"})
+    diagnostics = out["assistant_agent"]["injection_diagnostics"]
+    assert "identity_overridden" not in diagnostics
+    assert diagnostics["injected_count"] == 2
+
+
+def test_a_v4_consumers_settings_are_not_applied():
+    the_layer = layer()
+    out, _ = run_trial(the_layer, shared_agents(the_layer), "u11",
+                       variants={"assistant_agent": "V4"})
+    diagnostics = out["assistant_agent"]["injection_diagnostics"]
+    assert diagnostics["consumer_config"]["applied"] is False
+    assert diagnostics["injected_count"] == 2
+
+
+# -- The model --------------------------------------------------------
+
+def test_every_call_sets_the_recorded_options():
+    chat = ScriptedChat()
+    route = OllamaRoute(MODEL, chat)
+    route.chat([{"role": "user", "content": "hi"}])
+    assert chat.requests[-1][1]["options"] == {
+        "num_ctx": 16384, "temperature": 0.0, "seed": 20261105}
+    route.chat([{"role": "user", "content": "hi"}],
+               llms=[{"temperature": 0.7, "seed": 20261106}])
+    assert chat.requests[-1][1]["options"] == {
+        "num_ctx": 16384, "temperature": 0.7, "seed": 20261106}
+    assert route.calls == 2
+
+
+def test_chat_ollama_sends_the_options_and_the_schema():
+    """``ChatOllama`` puts the per-call options and the response
+    format's schema into its request to Ollama."""
+    from langchain_ollama import ChatOllama
+    from cerebrum.example.agents.writer_formats import PROFILE_FORMAT
+    from cerebrum.runtimes.langgraph.model import to_langchain
+
+    model = ChatOllama(model="qwen2.5:7b")
+    params = model._chat_params(
+        to_langchain([{"role": "system", "content": "a"},
+                      {"role": "system", "content": "b"},
+                      {"role": "user", "content": "c"}]),
+        options={"num_ctx": 16384, "temperature": 0.0, "seed": 1},
+        response_format=PROFILE_FORMAT)
+    assert params["options"] == {"num_ctx": 16384, "temperature": 0.0,
+                                 "seed": 1}
+    assert params["format"] == PROFILE_FORMAT["json_schema"]["schema"]
+    assert [m["role"] for m in params["messages"]] == [
+        "system", "system", "user"]
+
+
+def test_the_settings_report_is_what_replicated_agents_read():
+    report = settings_report(MEMORY)
+    from cerebrum.example.agents.native import backends
+    assert report["pipeline"]["max_injected_memories"] == 5
+    assert report["identity"]["email_domains"] == ["users.example"]
+    backends.NativeSettings.from_kernel_config(report)
+    PipelineSettings.from_memory_config(report["pipeline"])
+
+
+# -- The replicated path is untouched (R4) -------------------------------
+
+def test_a_replicated_agent_builds_no_host_and_shares_nothing(tmp_path,
+                                                              monkeypatch):
+    from aios.memory.pipeline import host as host_module
+    from cerebrum.example.agents.replicated.agents import ReplicatedMemory
+
+    report = settings_report(MEMORY)
+    built = []
+    monkeypatch.setattr(host_module.MemoryHost, "__init__",
+                        lambda self, *a, **k: built.append(self))
+    one = ReplicatedMemory("inhouse", report, provider=InHouseProvider(),
+                           tombstones_path=str(tmp_path / "t.sqlite"))
+    two = ReplicatedMemory("inhouse", report, provider=InHouseProvider(),
+                           tombstones_path=str(tmp_path / "t.sqlite"))
+    assert built == []
+    assert isinstance(one.pipeline, MemoryPipeline)
+    assert one.pipeline.barrier is not two.pipeline.barrier
+    assert one.pipeline.resolver is not two.pipeline.resolver
+    assert one.pipeline.quota is not two.pipeline.quota
+
+
+# -- The real server ------------------------------------------------------
+
+def test_the_layers_sockets(tmp_path):
+    """Over the real sockets: an agent's call through its handle, the
+    deployment's calls on the other socket, and a wrong key refused."""
+    import tempfile
+    sockets = tempfile.mkdtemp(prefix="lgt-", dir="/tmp")
+    agents_sock = os.path.join(sockets, "a.sock")
+    control_sock = os.path.join(sockets, "c.sock")
+    the_layer = layer()
+    ready = threading.Event()
+    threading.Thread(target=serve_forever, args=(
+        the_layer, agents_sock, control_sock, b"agents", b"control",
+        ready), daemon=True).start()
+    assert ready.wait(10)
+    control = LayerControl(control_sock, b"control")
+    token = control.call("open_session", user_id="u12")["session_token"]
+    handle = AgentMemory("profile_agent",
+                         LayerConnection(agents_sock, b"agents"))
+    handle.session_token = token
+    reply = handle.write("likes tea", {"user_id": "u12",
+                                       "sharing_policy": "shared"})
+    assert reply["success"]
+    assert len(control.call("audit", user_id="u12")["rows"]) == 1
+    assert control.call("counts", user_id="u12") == {"write": 1}
+    from multiprocessing import AuthenticationError
+    with pytest.raises(AuthenticationError):
+        LayerConnection(agents_sock, b"wrong")
+    # The agents' socket serves no deployment call.
+    with pytest.raises(Exception):
+        LayerConnection(agents_sock, b"agents").call(
+            "open_session", agent_name="x", session_token=None,
+            params={"user_id": "u13"})
+    control.call("stop")
+
+
+# -- No SDK request -----------------------------------------------------
+
+def test_the_agents_process_refuses_every_sdk_request():
+    code = """
+from cerebrum.runtimes.langgraph import runner
+from cerebrum.llm import apis
+from cerebrum.memory import apis as mem
+runner._refuse_sdk()
+for call in (lambda: apis.llm_chat(agent_name="a", messages=[]),
+             lambda: mem.create_memory("a", "x", {})):
+    try:
+        call()
+    except runner.SdkRequestRefused:
+        print("refused")
+"""
+    out = subprocess.run([sys.executable, "-c", code], cwd=ROOT,
+                         capture_output=True, text=True, timeout=60)
+    assert out.stdout.split() == ["refused", "refused"], out.stderr
+
+
+# -- The sandbox (macOS) ------------------------------------------------
+
+@pytest.mark.skipif(sys.platform != "darwin",
+                    reason="sandbox-exec is macOS's")
+def test_the_sandbox_denies_the_store_and_the_network(tmp_path):
+    from cerebrum.runtimes.langgraph import sandbox
+
+    assert sandbox.available()
+    store = tmp_path / "store"
+    store.mkdir()
+    result = sandbox.probe(str(store), str(tmp_path / "a.sock"),
+                           "http://127.0.0.1:11434")
+    assert result == {"store": "PermissionError",
+                      "model_server": "PermissionError", "armed": True}
+
+
+@pytest.mark.parametrize("method, cell", [
+    ("lg_shared_inhouse", ("kernel", "inhouse")),
+    ("lg_replicated_inhouse", ("replicated", "inhouse")),
+    ("lg_native_inhouse", ("native", "inhouse")),
+])
+def test_the_reports_read_the_langgraph_cells_by_locus(method, cell):
+    from benchmarks.shared_memory import heterogeneity_report as hr
+    from benchmarks.shared_memory.conditions import locus_of
+
+    assert hr.cell_of({"config_snapshot": {"provider": "mem0"}},
+                      method) == cell
+    assert locus_of(method) == cell[0]

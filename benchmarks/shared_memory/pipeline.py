@@ -29,7 +29,10 @@ from cerebrum.example.agents.task_agent.agent import TaskAgent
 from cerebrum.example.agents.assistant_agent.agent import AssistantAgent
 from cerebrum.memory.apis import search_memories, create_memory
 
-from benchmarks.shared_memory.conditions import canonical_condition
+from benchmarks.shared_memory.conditions import (
+    LANGGRAPH_CONDITIONS,
+    canonical_condition,
+)
 from cerebrum.example.agents.native import backends as native_backends
 from cerebrum.example.agents.native.agents import (
     NativeAssistantAgent,
@@ -119,6 +122,10 @@ class PipelineResult:
     variants_applied: Dict[str, str] = field(default_factory=dict)
     variants_not_applied: Dict[str, str] = field(default_factory=dict)
     judge_free: Optional[JudgeFreeMeasures] = None
+    # A LangGraph cell's runtime record (Subtask 22): the runtime, the
+    # model configuration, the layer's call counts, the consumer's
+    # model request. None for the AIOS runtime.
+    runtime: Optional[Dict[str, Any]] = None
 
 
 def provenance(agent_name: str, user_id: str) -> Dict[str, str]:
@@ -860,6 +867,9 @@ class MethodPipeline:
         # trial that needs them.
         self._native_agents: tuple | None = None
         self._replicated_agents: tuple | None = None
+        # A LangGraph cell's processes (Subtask 22), started on the
+        # first trial.
+        self._langgraph_cell = None
 
     def run_trial(
         self, trial_data: SyntheticTrialData,
@@ -918,6 +928,8 @@ class MethodPipeline:
             return self._run_native(trial_data, method_user_id, "amem")
         elif self.method == "replicated_amem":
             return self._run_replicated(trial_data, method_user_id, "amem")
+        elif self.method in LANGGRAPH_CONDITIONS:
+            return self._run_langgraph(trial_data, method_user_id)
         else:
             raise ValueError(
                 f"Unknown method: {self.method!r}. "
@@ -1358,6 +1370,129 @@ class MethodPipeline:
                 ),
             )
         return self._replicated_agents
+
+    def _langgraph(self):
+        """The cell's LangGraph processes (Subtask 22), started once."""
+        if self._langgraph_cell is None:
+            import atexit
+            import os
+
+            from benchmarks.shared_memory.langgraph_cell import (
+                STORE_ENV,
+                LangGraphCell,
+                load_settings,
+            )
+
+            root = os.path.join(
+                os.environ.get(STORE_ENV, ".langgraph_memory"), self.method)
+            self._langgraph_cell = LangGraphCell(
+                self.method, self.assistant_llms, load_settings(), root,
+                log_dir=os.environ.get("CEREBRUM_LANGGRAPH_LOG_DIR"),
+                # The sandbox is macOS's sandbox-exec: off only where it
+                # is not available (CI's Linux runners); the results
+                # record which (FC6 requires it on the run's machine).
+                use_sandbox=os.environ.get(
+                    "CEREBRUM_LANGGRAPH_SANDBOX", "on") != "off")
+            atexit.register(self._langgraph_cell.close)
+        return self._langgraph_cell
+
+    def _run_langgraph(
+        self, trial_data: SyntheticTrialData, method_user_id: str,
+    ) -> PipelineResult:
+        """One trial of a LangGraph cell (AIOS docs/SECOND_RUNTIME.md):
+        the agents' three turns in the cell's processes, read as the
+        agent-managed conditions' trials are."""
+        cell = self._langgraph()
+        names = ("profile_agent", "task_agent", "assistant_agent")
+        out = cell.trial(
+            trial_data, method_user_id, getattr(self, "_variants", None),
+            {name: provenance(name, method_user_id) for name in names},
+        )
+        profile_result, task_result, assistant_result = (
+            out["results"][name] for name in names)
+        written = [
+            WrittenMemoryRecord(
+                agent_name=meta.get("owner_agent") or name,
+                memory_type=meta.get("memory_type", ""),
+                sharing_policy=meta.get("sharing_policy", ""),
+                user_id=meta.get("user_id", ""),
+            )
+            for name, meta in (
+                ("profile_agent", (profile_result or {}).get("written")),
+                ("task_agent", (task_result or {}).get("written")),
+            )
+            if meta
+        ]
+        failed, retries, attempts = writer_report(profile_result, task_result)
+        runtime = {
+            **cell.runtime_record(),
+            "layer_counts": out.get("layer_counts"),
+            "model_request": (assistant_result or {}).get("model_request"),
+            # What each writer stored (FC8 traces a difference of the
+            # H = 0 blocks between loci to the writers' outputs).
+            "stored": {
+                name: (result or {}).get(
+                    "stored_content", (result or {}).get("result"))
+                for name, result in (("profile_agent", profile_result),
+                                     ("task_agent", task_result))},
+            "turn_seconds": {
+                name: (result or {}).get("turn_seconds")
+                for name, result in zip(names, (
+                    profile_result, task_result, assistant_result))},
+        }
+        common = dict(
+            profile_result=profile_result, task_result=task_result,
+            written_memories=written, method=self.method,
+            writer_retries=retries, writer_attempt_settings=attempts,
+            backend_extraction=False, memory_backend="inhouse",
+            variants_applied=out["codes"],
+            variants_not_applied=out["not_applied"], runtime=runtime,
+        )
+        if failed:
+            return PipelineResult(
+                assistant_result={}, assistant_response="",
+                latency_seconds=0.0, writer_failed=failed,
+                backend_llm_tokens=TokenUsage(),
+                embedding_tokens=TokenUsage(),
+                **common,
+                **cost_fields({}, [profile_result, task_result],
+                              self.assistant_llms),
+            )
+        if cell.locus == "shared":
+            backend = out.get("layer_cost") or {}
+            timing = assistant_result.get("turn_seconds") or 0.0
+            version = cell.report["pipeline_version"]
+            status = "confirmed"
+        else:
+            backend = trial_backend_usage(
+                assistant_result["backend_usage"], out["user_ids"])
+            times = assistant_result["timing"]
+            timing = times["retrieve_seconds"] + times["llm_seconds"]
+            version = assistant_result.get("pipeline_version")
+            status = "agent_reported"
+        reader = AgentPipeline(share_memory=True)
+        diagnostics = reader._extract_injection_diagnostics(assistant_result)
+        retrieval_log = reader._retrieval_log_from_diagnostics(diagnostics)
+        retrieval_log.injection_status = status
+        answer = assistant_result.get("result", "")
+        return PipelineResult(
+            assistant_result=assistant_result,
+            assistant_response=answer,
+            latency_seconds=timing,
+            retrieval_log=retrieval_log,
+            injection_diagnostics=diagnostics,
+            pipeline_version=version,
+            writer_stored_rows=writer_stored(profile_result, task_result),
+            backend_llm_tokens=TokenUsage(
+                **(backend.get("backend_llm_tokens") or {})),
+            embedding_tokens=TokenUsage(
+                **(backend.get("embedding_tokens") or {})),
+            judge_free=measures(trial_data, method_user_id, diagnostics,
+                                written, answer=answer),
+            **common,
+            **cost_fields(assistant_result, [profile_result, task_result],
+                          self.assistant_llms),
+        )
 
     def _run_native(
         self, trial_data: SyntheticTrialData, method_user_id: str,
