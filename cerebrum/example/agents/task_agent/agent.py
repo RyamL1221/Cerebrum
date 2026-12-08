@@ -17,6 +17,10 @@ from cerebrum.memory.apis import (
 )
 from cerebrum.config.config_manager import config
 
+from cerebrum.example.agents.writer_formats import (
+    TASK_CONTEXT_FORMAT,
+    writer_messages,
+)
 from cerebrum.example.agents.shared_memory_utils import (
     Extraction,
     FIELD_STRUCTURED,
@@ -167,45 +171,10 @@ class TaskAgent:
         """
         self.token_usage = None
         system_instruction = "".join(self.config.get("description", []))
-        self.messages = [
-            {"role": "system", "content": system_instruction},
-            {"role": "user", "content": task_input},
-        ]
+        self.messages = writer_messages(system_instruction, task_input)
 
-        response_format = {
-            "type": "json_schema",
-            "json_schema": {
-                "name": "task_context",
-                "schema": {
-                    "type": "object",
-                    "properties": {
-                        "current_project": {"type": "string"},
-                        "active_experiment": {"type": "string"},
-                        "goals": {
-                            "type": "array",
-                            "items": {"type": "string"},
-                        },
-                        "blockers": {
-                            "type": "array",
-                            "items": {"type": "string"},
-                        },
-                        "next_steps": {
-                            "type": "array",
-                            "items": {"type": "string"},
-                        },
-                    },
-                    "required": [
-                        "current_project",
-                        "active_experiment",
-                        "goals",
-                        "blockers",
-                        "next_steps",
-                    ],
-                    "additionalProperties": False,
-                },
-                "strict": True,
-            },
-        }
+        # The format is data (writer_formats, Subtask 22).
+        response_format = TASK_CONTEXT_FORMAT
 
         response = llm_chat_with_json_output(
             agent_name=self.agent_name,
