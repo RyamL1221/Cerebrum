@@ -268,13 +268,46 @@ def labels(body: dict, done: Dict[str, dict]) -> Dict[int, Optional[bool]]:
     return out
 
 
+FC12_ITEMS = 2
+
+
+def fc12(items: Dict[str, dict], out_dir: Path, kernel_url: str,
+         chat: Optional[Callable] = None,
+         client_factory: Optional[Callable] = None,
+         poll_seconds: float = 30.0) -> dict:
+    """FC12's live part: one call per judge on ``FC12_ITEMS`` answers
+    (the first distinct items); each reply must parse, and the primary's
+    must come from ``PRIMARY_SNAPSHOT``. The labels are discarded (kept
+    only in ``out_dir``, never used)."""
+    chosen = dict(list(items.items())[:FC12_ITEMS])
+    out_dir.mkdir(parents=True, exist_ok=True)
+    report: Dict[str, Any] = {}
+    for judge in JUDGES:
+        path = out_dir / f"fc12_{judge}.jsonl"
+        if JUDGES[judge]["kind"] == "kernel":
+            done = judge_kernel(judge, chosen, path, kernel_url, chat=chat)
+        else:
+            done = judge_claude(chosen, path, client_factory=client_factory,
+                                poll_seconds=poll_seconds)
+        rows = [done[k] for k in chosen if k in done]
+        models = sorted({str(r.get("served_model")) for r in rows})
+        ok = len(rows) == len(chosen)
+        if judge == "primary":
+            ok = ok and models == [PRIMARY_SNAPSHOT]
+        report[judge] = {"pass": ok, "labelled": len(rows),
+                         "served_models": models,
+                         "replies": [r.get("reply") for r in rows]}
+    report["pass"] = all(v["pass"] for v in report.values())
+    return report
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     from cerebrum.utils import redact
     redact.install_redaction(redact.secret_values())
     logging.basicConfig(level=logging.INFO,
                         format="%(asctime)s %(levelname)s %(message)s")
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("command", choices=("cost", "judge"))
+    ap.add_argument("command", choices=("cost", "judge", "fc12"))
     ap.add_argument("--judge", choices=tuple(JUDGES), default="primary")
     ap.add_argument("--cells", nargs="+", type=Path, required=True,
                     help="results_*.json files")
@@ -285,18 +318,30 @@ def main(argv: Optional[List[str]] = None) -> int:
     records = {r["question_id"]: r for r in recs}
     cells = [load_cell(p) for p in args.cells]
     items = items_of(cells, records)
-    print(f"{args.judge}: {len(items)} distinct answers over "
-          f"{len(cells)} cells, at most ${cost(args.judge, len(items))}")
+    if args.command == "fc12":
+        n = min(FC12_ITEMS, len(items))
+        print("fc12: " + ", ".join(f"{j} {n} calls, at most ${cost(j, n)}"
+                                   for j in JUDGES))
+    else:
+        print(f"{args.judge}: {len(items)} distinct answers over "
+              f"{len(cells)} cells, at most "
+              f"${cost(args.judge, len(items))}")
     if args.command == "cost":
         return 0
     if args.out is None:
-        ap.error("judge needs --out")
+        ap.error(f"{args.command} needs --out")
     # Standing rule 7: every judge here is paid; the user approves each
     # window (the driver sets this only with that yes).
     if os.environ.get("JUDGE_SPEND_APPROVED") != "1":
         print("judging spends on a paid API: it needs the user's "
               "approval for this window (JUDGE_SPEND_APPROVED=1)")
         raise SystemExit(3)
+    if args.command == "fc12":
+        report = fc12(items, args.out, args.kernel_url)
+        (args.out / "fc12.json").write_text(
+            json.dumps(report, indent=1, sort_keys=True) + "\n")
+        print(json.dumps(report, sort_keys=True))
+        return 0 if report["pass"] else 1
     if JUDGES[args.judge]["kind"] == "kernel":
         done = judge_kernel(args.judge, items, args.out, args.kernel_url)
     else:

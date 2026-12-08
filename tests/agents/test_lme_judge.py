@@ -152,3 +152,68 @@ def test_judging_needs_the_users_approval(monkeypatch, tmp_path):
         lj.main(["judge", "--cells", str(cell), "--out",
                  str(tmp_path / "l.jsonl")])
     assert stop.value.code == 3
+
+
+class _Batch:
+    def __init__(self, results):
+        self.results_list = results
+        self.id, self.processing_status = "b1", "ended"
+
+
+class _ClaudeClient:
+    def __init__(self, text="Yes", model="claude-sonnet-5-5"):
+        self.text, self.model, self.sent = text, model, []
+        outer = self
+
+        class Batches:
+            def create(self, requests):
+                outer.sent = requests
+                return _Batch(None)
+
+            def retrieve(self, bid):
+                return _Batch(None)
+
+            def results(self, bid):
+                for r in outer.sent:
+                    msg = types.SimpleNamespace(
+                        content=[types.SimpleNamespace(type="text",
+                                                       text=outer.text)],
+                        model=outer.model, stop_reason="end_turn",
+                        usage=types.SimpleNamespace(input_tokens=400,
+                                                    output_tokens=2))
+                    yield types.SimpleNamespace(
+                        custom_id=r["custom_id"],
+                        result=types.SimpleNamespace(type="succeeded",
+                                                     message=msg))
+
+        self.messages = types.SimpleNamespace(batches=Batches())
+
+
+def _chat(served):
+    def chat(agent, messages, base_url, llms):
+        model = served if llms[0]["name"] == "gpt-4o" else "gpt-5.4"
+        return {"response": {"response_message": "No"},
+                "served_model": model,
+                "injection_diagnostics": {"injected_count": 0}}
+    return chat
+
+
+def test_fc12_checks_every_judges_route(tmp_path):
+    items = lj.items_of([_cell([("q1", "a"), ("q2", "b"), ("q1", "c")])],
+                        _records())
+    client = _ClaudeClient()
+    report = lj.fc12(items, tmp_path, "u", chat=_chat(lj.PRIMARY_SNAPSHOT),
+                     client_factory=lambda: client, poll_seconds=0)
+    assert report["pass"], report
+    assert report["primary"]["labelled"] == 2
+    assert [r["params"]["messages"][0]["content"] for r in client.sent] \
+        == [i["prompt"] for i in list(items.values())[:2]]
+
+
+def test_fc12_fails_on_another_primary_snapshot(tmp_path):
+    items = lj.items_of([_cell([("q1", "a"), ("q2", "b")])], _records())
+    client = _ClaudeClient()
+    report = lj.fc12(items, tmp_path, "u", chat=_chat("gpt-4o-2024-08-06"),
+                     client_factory=lambda: client, poll_seconds=0)
+    assert not report["pass"] and not report["primary"]["pass"]
+    assert report["gpt54"]["pass"] and report["claude"]["pass"]
