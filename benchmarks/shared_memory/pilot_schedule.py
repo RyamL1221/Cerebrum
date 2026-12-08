@@ -24,6 +24,13 @@ pilot reads the same file, so cells pair by user.
 Regenerate (the test checks the committed file equals it):
 
     python -m benchmarks.shared_memory.pilot_schedule --write
+
+``--users N`` (a multiple of 30; Subtask 22's pre-registered extension
+to ``users_v1``'s 150, AIOS docs/SECOND_RUNTIME.md) repeats the 30-user
+design in N / 30 blocks drawn from the same seeded stream, so every
+variant fills every slot equally often over the N users; it is written
+to ``data/users_v1_schedule.json``. With 30 users the output is the
+committed pilot file, byte for byte.
 """
 import argparse
 import hashlib
@@ -128,22 +135,43 @@ def _one_of_each(rng: random.Random) -> List[dict]:
     ]
 
 
-def generate(seed: int = SEED) -> dict:
+# Subtask 22's extension: users_v1's 150 users.
+EXTENDED = {150: ("users_v1_schedule", "users_v1")}
+
+
+def path_for(users: int) -> Path:
+    """The schedule file for ``users`` users."""
+    if users == USERS:
+        return PATH
+    return PATH.parent / f"{EXTENDED[users][0]}.json"
+
+
+def generate(seed: int = SEED, users: int = USERS) -> dict:
     """The schedule: ``levels[H][i]`` is user i's
-    ``{stratum, variants: {agent: code}}``."""
+    ``{stratum, variants: {agent: code}}``. ``users`` is a positive
+    multiple of 30: the 30-user design repeated in blocks."""
+    if users <= 0 or users % USERS:
+        raise ValueError(f"users must be a positive multiple of {USERS}")
     rng = random.Random(seed)
-    level1 = _level1(rng)
-    level2 = _writer_only(rng) + _one_of_each(rng)
+    blocks = users // USERS
+    level1: List[dict] = []
+    for _ in range(blocks):
+        level1 += _level1(rng)
+    level2: List[dict] = []
+    for _ in range(blocks):
+        level2 += _writer_only(rng) + _one_of_each(rng)
     rng.shuffle(level2)
+    name, dataset = (NAME, DATASET) if users == USERS else \
+        EXTENDED.get(users, (f"users_v1_schedule_{users}", "users_v1"))
     return {
-        "name": NAME,
+        "name": name,
         "version": VERSION,
-        "dataset": DATASET,
-        "users": USERS,
+        "dataset": dataset,
+        "users": users,
         "seed": seed,
         "catalog_version": CATALOG_VERSION,
         "levels": {
-            "0": [{"stratum": "reference", "variants": {}}] * USERS,
+            "0": [{"stratum": "reference", "variants": {}}] * users,
             "1": level1,
             "2": level2,
         },
@@ -185,11 +213,13 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--write", action="store_true",
                         help=f"write {PATH.name}; else print it")
+    parser.add_argument("--users", type=int, default=USERS)
     args = parser.parse_args(argv)
-    text = dumps(generate())
+    text = dumps(generate(users=args.users))
     if args.write:
-        PATH.write_text(text)
-        print(f"wrote {PATH}")
+        path = path_for(args.users)
+        path.write_text(text)
+        print(f"wrote {path}")
     else:
         print(text, end="")
     return 0
