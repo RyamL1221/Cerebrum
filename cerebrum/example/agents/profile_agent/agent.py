@@ -17,6 +17,10 @@ from cerebrum.memory.apis import (
 )
 from cerebrum.config.config_manager import config
 
+from cerebrum.example.agents.writer_formats import (
+    PROFILE_FORMAT,
+    writer_messages,
+)
 from cerebrum.example.agents.shared_memory_utils import (
     Extraction,
     FIELD_STRUCTURED,
@@ -167,37 +171,10 @@ class ProfileAgent:
         """
         self.token_usage = None
         system_instruction = "".join(self.config.get("description", []))
-        self.messages = [
-            {"role": "system", "content": system_instruction},
-            {"role": "user", "content": task_input},
-        ]
+        self.messages = writer_messages(system_instruction, task_input)
 
-        response_format = {
-            "type": "json_schema",
-            "json_schema": {
-                "name": "user_profile",
-                "schema": {
-                    "type": "object",
-                    "properties": {
-                        "user_name": {"type": "string"},
-                        "preferred_tools": {
-                            "type": "array",
-                            "items": {"type": "string"},
-                        },
-                        "preferred_language": {"type": "string"},
-                        "response_style": {"type": "string"},
-                    },
-                    "required": [
-                        "user_name",
-                        "preferred_tools",
-                        "preferred_language",
-                        "response_style",
-                    ],
-                    "additionalProperties": False,
-                },
-                "strict": True,
-            },
-        }
+        # The format is data (writer_formats, Subtask 22).
+        response_format = PROFILE_FORMAT
 
         response = llm_chat_with_json_output(
             agent_name=self.agent_name,
