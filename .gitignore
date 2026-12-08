@@ -219,3 +219,6 @@ cache
 # Agent-managed memory stores (native conditions)
 /.native_memory
 /.replicated_memory
+
+# The LangGraph cells' memory stores (Subtask 22)
+.langgraph_memory/
