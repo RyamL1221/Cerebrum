@@ -510,11 +510,15 @@ for call in (lambda: apis.llm_chat(agent_name="a", messages=[]),
 
 # -- The sandbox (macOS) ------------------------------------------------
 
-@pytest.mark.skipif(sys.platform != "darwin",
-                    reason="sandbox-exec is macOS's")
 def test_the_sandbox_denies_the_store_and_the_network(tmp_path):
+    """On macOS the sandbox denies both; elsewhere (CI's Linux runners)
+    it reports itself unavailable, so a shared cell refuses to start
+    unless told to run without it, and records which it did."""
     from cerebrum.runtimes.langgraph import sandbox
 
+    if sys.platform != "darwin":
+        assert not sandbox.available()
+        return
     assert sandbox.available()
     store = tmp_path / "store"
     store.mkdir()
