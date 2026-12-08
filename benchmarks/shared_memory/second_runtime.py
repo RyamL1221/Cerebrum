@@ -94,10 +94,18 @@ def check_complete(cells: Cells, users: int, name: str) -> None:
             if sorted(trials) != list(range(users)):
                 raise Incomplete(f"{name}: {locus} H = {level} holds "
                                  f"{len(trials)} users, not {users}")
-            failed = [i for i, t in trials.items() if t.get("failed")]
+            failed = [i for i, t in trials.items() if t.get("failed")
+                      or errored(t)]
             if failed:
                 raise Incomplete(f"{name}: {locus} H = {level} has failed "
                                  f"trials {failed}")
+
+
+def errored(trial: dict) -> bool:
+    """An answer that is an agent's caught exception (``Error: ...``),
+    which the agent returns as its result: a failed trial here, in every
+    locus, though the trial completed."""
+    return str(trial.get("assistant_response") or "").startswith("Error: ")
 
 
 def ok(trial: Optional[dict]) -> bool:
@@ -410,8 +418,9 @@ def functional(lg: Cells, metadata: dict, november: Cells,
         r.get("sandbox_probe") or {}).get("armed") for r in shared_rt),
         "probes": [r.get("sandbox_probe") for r in shared_rt]}
     users = sorted({i for trials in lg.values() for i in trials})
-    covered = all(set(users) <= set(november.get((locus, level), {}))
-                  for locus in LOCI for level in LEVELS)
+    covered = all(set(users) <= {i for i, t in november.get(
+        (locus, level), {}).items() if ok(t)}
+        for locus in LOCI for level in LEVELS)
     against = missing_against(lg, november)
     checks["FC7"] = {"pass": covered and not any(against.values()),
                      "reference_complete": covered, "differ": against}

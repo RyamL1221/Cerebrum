@@ -144,16 +144,19 @@ class _SharedWriter:
     def run(self, task_input: str) -> dict:
         if parse_v2_session(task_input) is not None:
             raise ValueError("the LangGraph writers run benchmark v1 only")
+        self._extraction = None
         try:
             return self._run(task_input)
         except Exception as e:  # as the kernel's writers answer
+            extraction = self._extraction
             return {"agent_name": self.agent_name, "result": f"Error: {e}",
                     "written": None,
-                    "token_usage": self.extractor.token_usage}
+                    "token_usage": self.extractor.token_usage,
+                    **(extraction.report() if extraction else {})}
 
     def _run(self, task_input: str) -> dict:
         self.extractor.llms = self.llms
-        extraction = self.extractor.extract(task_input)
+        extraction = self._extraction = self.extractor.extract(task_input)
         report = extraction.report()
         if extraction.failed:
             return {"agent_name": self.agent_name,
