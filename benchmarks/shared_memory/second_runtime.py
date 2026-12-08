@@ -102,10 +102,13 @@ def check_complete(cells: Cells, users: int, name: str) -> None:
 
 
 def errored(trial: dict) -> bool:
-    """An answer that is an agent's caught exception (``Error: ...``),
-    which the agent returns as its result: a failed trial here, in every
-    locus, though the trial completed."""
-    return str(trial.get("assistant_response") or "").startswith("Error: ")
+    """An agent's caught exception (``Error: ...``) returned as its
+    result: the assistant's answer, or a LangGraph writer's output in the
+    trial's runtime record. A failed trial here, though it completed."""
+    texts = [trial.get("assistant_response")]
+    texts += list(((trial.get("runtime") or {}).get("stored") or {})
+                  .values())
+    return any(str(t or "").startswith("Error: ") for t in texts)
 
 
 def ok(trial: Optional[dict]) -> bool:
