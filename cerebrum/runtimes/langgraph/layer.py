@@ -96,10 +96,13 @@ def settings_report(memory_config: Dict[str, Any],
 
 
 def store_settings(memory_config: Dict[str, Any], root: str) -> Dict:
-    """The provider's sections, with the layer's own store directory."""
+    """The provider's sections as the kernel's (``chroma_inhouse``'s
+    keys included), with the layer's own store directory."""
+    inhouse = dict(memory_config.get("chroma_inhouse") or {})
+    inhouse["path"] = os.path.join(root, "chroma")
     return {
         "embedding": memory_config.get("embedding") or {},
-        "chroma_inhouse": {"path": os.path.join(root, "chroma")},
+        "chroma_inhouse": inhouse,
     }
 
 
@@ -138,14 +141,24 @@ class MemoryLayer:
         self.auto_inject = bool(memory_config.get("auto_inject", False))
         self.auto_extract = bool(memory_config.get("auto_extract", False))
         self.backend = backend
+        # A deployed layer serves no agent call outside a session (the
+        # process's ``main`` sets it): an agent cannot name a user of
+        # its own by leaving the token out.
+        self.require_session = False
         self._lock = threading.Lock()
         # Per user (canonical): the calls served, by kind (FC5).
         self.counts: Dict[str, Counter] = {}
         self._turns: list = []
 
     def _count(self, user_id: Optional[str], kind: str) -> None:
+        """Count a call to the user's canonical id (FC5)."""
+        uid = self.host.canonical_user_id(user_id)
         with self._lock:
-            self.counts.setdefault(str(user_id), Counter())[kind] += 1
+            self.counts.setdefault(str(uid), Counter())[kind] += 1
+
+    def _check_session(self, session_token: Optional[str]) -> None:
+        if self.require_session and not session_token:
+            raise PermissionError("an agent's call needs a session")
 
     # -- the agents' calls --------------------------------------------
 
@@ -155,6 +168,7 @@ class MemoryLayer:
         ``search``, ``list_own``, ``read``, ``delete``, ``forget``
         (``args`` is the SDK request's ``params``); ``chat`` and
         ``chat_json``."""
+        self._check_session(session_token)
         if op == "chat":
             return self.chat(agent_name, session_token, **args)
         if op == "chat_json":
@@ -196,6 +210,7 @@ class MemoryLayer:
         """A chat: accepted (the session's user, the arrival snapshot),
         injected, answered by the one model, and its turn stored after
         the reply for the bound user (the kernel's chat flow)."""
+        self._check_session(session_token)
         host = self.host
         user, overridden, snapshot, quota_key = host.accept_chat(
             user_id, agent_name, session_token)
@@ -265,18 +280,21 @@ class MemoryLayer:
             extra_metadata=stamps or None)
         request = HostRequest(agent_name, HostQuery("add_memory", params),
                               session_token=quota_key)
-        uid = params["metadata"]["user_id"]
 
         def release(req):
-            self.host._release_stamp(req, uid)
+            # The id as stamped: canonicalized by the stamp, in place.
+            self.host._release_stamp(
+                req, req.query.params["metadata"]["user_id"])
 
         def store(req):
+            uid = req.query.params["metadata"]["user_id"]
             try:
                 serve_or_release(self.host.serve_request, release, req)
                 self._count(uid, "turn")
             except Exception:
                 logger.warning("Conversation turn failed for user_id=%s",
                                uid, exc_info=True)
+                self._count(uid, "turn_failed")
 
         self._turns.append(write_in_background(
             self.host.stamp_request, store, release, request))
@@ -309,6 +327,8 @@ class MemoryLayer:
             return settings_report(self.memory_config, self.backend,
                                    self.tombstones_path)
         if op == "counts":
+            # After the turns stored in the background (FC5).
+            self.drain()
             uid = self.host.canonical_user_id(args["user_id"])
             with self._lock:
                 return dict(self.counts.get(str(uid), Counter()))
@@ -406,6 +426,7 @@ def main(argv=None) -> int:
     usage.install_litellm_logger()
     layer = MemoryLayer(spec["memory_config"], spec["store_root"],
                         ModelConfig.from_dict(spec["model"]))
+    layer.require_session = True
     serve_forever(layer, spec["agents_socket"], spec["control_socket"],
                   os.environ["LAYER_AGENTS_KEY"].encode(),
                   os.environ["LAYER_CONTROL_KEY"].encode())

@@ -2,8 +2,10 @@
 "The boundary"): the compiled graph and the agents of one locus, driven
 by the harness over this process's standard input and output (one JSON
 message a line). In the shared locus the process holds only the
-agents' socket of the layer and runs inside the OS sandbox; it holds no
-store path and no model client. In the replicated and native loci each
+agents' socket of the layer and runs inside the OS sandbox, which
+denies it the store's directory, the layer's spec file and every
+network connection but that socket; it is started without the cell's
+store and settings variables, and holds no model client. In the replicated and native loci each
 agent builds its own memory and model client here.
 
 Messages: ``{"op": "setup", ...}`` builds the locus; ``{"op":
@@ -152,14 +154,35 @@ class Cell:
             results[name] = run_turn(self.app, self.records, name,
                                      inputs[name], token,
                                      f"{user_id}:{name}:{uuid.uuid4()}")
-        return {"results": results, "codes": self.runner.codes,
-                "not_applied": self.runner.not_applied,
-                "user_ids": self.runner.user_ids}
+        out = {"results": results, "codes": self.runner.codes,
+               "not_applied": self.runner.not_applied,
+               "user_ids": self.runner.user_ids}
+        assistant = results.get("assistant_agent")
+        if self.locus != "shared" and assistant:
+            # The backend usage of the trial's ids, a V2 alias's
+            # included, from this process's accumulator, where the
+            # agents' calls were counted.
+            from benchmarks.shared_memory.pipeline import (
+                trial_backend_usage,
+            )
+            out["backend_usage"] = trial_backend_usage(
+                assistant["backend_usage"], self.runner.user_ids)
+        return out
+
+
+def protocol_stream():
+    """The protocol's stream: a copy of file descriptor 1, which is then
+    pointed at standard error, so that nothing else written to it,
+    native code's output included, reaches the protocol."""
+    out = os.fdopen(os.dup(1), "w", buffering=1)
+    sys.stdout.flush()
+    os.dup2(2, 1)
+    sys.stdout = sys.stderr
+    return out
 
 
 def main() -> int:
-    out = os.fdopen(os.dup(sys.stdout.fileno()), "w", buffering=1)
-    sys.stdout = sys.stderr  # nothing else reaches the protocol stream
+    out = protocol_stream()
     _refuse_sdk()
     cell: Optional[Cell] = None
     for line in sys.stdin:

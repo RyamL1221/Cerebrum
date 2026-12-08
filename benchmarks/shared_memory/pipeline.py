@@ -1461,11 +1461,11 @@ class MethodPipeline:
         if cell.locus == "shared":
             backend = out.get("layer_cost") or {}
             timing = assistant_result.get("turn_seconds") or 0.0
-            version = cell.report["pipeline_version"]
+            version = cell.layer_report["pipeline_version"]
             status = "confirmed"
         else:
-            backend = trial_backend_usage(
-                assistant_result["backend_usage"], out["user_ids"])
+            # Counted in the agents' process, a V2 alias's ids included.
+            backend = out["backend_usage"]
             times = assistant_result["timing"]
             timing = times["retrieve_seconds"] + times["llm_seconds"]
             version = assistant_result.get("pipeline_version")

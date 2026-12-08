@@ -1,9 +1,14 @@
 """What an agent holds in the shared locus: an ``AgentMemory`` handle on
 the layer's agents' socket (AIOS docs/SECOND_RUNTIME.md, "How an agent
 reaches it"). The handle fixes the agent's name; the node's wrapper,
-the deployment's code, sets the session token from the run's context,
-which the agent's own code never touches. The calls are the SDK's
-memory requests and the two chat calls, and no other."""
+the deployment's code, sets the session token from the run's context.
+The benchmark's agents never touch either, but nothing in the agents'
+process stops code there from changing them: the layer refuses a call
+without a session (``MemoryLayer.require_session``), and a token names
+only the user whose trial is running, but an agent could make a call
+under another agent's name (as an AIOS agent names itself in its
+request). The calls are the SDK's memory requests and the two chat
+calls, and no other."""
 import threading
 from typing import Any, Dict, List, Optional
 
