@@ -159,3 +159,9 @@ def test_the_committed_150_user_schedule_is_the_generators():
 def test_the_user_count_is_a_positive_multiple_of_30(users):
     with pytest.raises(ValueError):
         ps.generate(users=users)
+
+
+def test_path_for_names_each_schedule_file():
+    """Q01."""
+    assert ps.path_for(30) == ps.PATH
+    assert ps.path_for(150).name == "users_v1_schedule.json"

@@ -238,3 +238,65 @@ def test_a_writers_error_is_a_failed_trial():
                    "task_agent": "I work on X."}}}
     with pytest.raises(sr.Incomplete):
         sr.check_complete(lg, 30, "LangGraph")
+
+
+# -- Mutation survivors pinned (rule 6) --------------------------------
+
+def test_an_exact_tie_at_h0_is_a_tie():
+    """D03: identical blocks can give every user a zero gap: [0, 0]
+    includes 0."""
+    result = sr.rule(cells(0.0, 0.8, noise=(0.0, 0.0)))
+    assert result["conditions"]["a_h0_tie"]
+    assert result["outcome"] == "REPRODUCED"
+
+
+def test_a_gap_of_exactly_the_margin_is_enough():
+    """D05: the rule's 'at least +0.25'."""
+    result = sr.rule(cells(0.0, 0.25, noise=(0.05, -0.05)))
+    assert result["conditions"]["b_dimensions"] == ["profile",
+                                                    "integration"]
+
+
+def test_a_private_row_from_another_agent_is_a_leak():
+    """D10."""
+    t = trial(0, 3, 3)
+    t["judge_free"]["private_rows_from_others"] = 1
+    assert sr.leaks(t)
+
+
+def test_extra_users_are_incomplete():
+    """D01: the users are exactly 0 .. N-1."""
+    lg = cells(0.0, 0.8, n=31)
+    for level in (0, 2):
+        lg[("native", level)] = dict(lg[("replicated", level)])
+    with pytest.raises(sr.Incomplete):
+        sr.check_complete(lg, 30, "LangGraph")
+
+
+def test_fc4_reads_no_version_from_the_native_cells():
+    """D15: native agents run no library and record none."""
+    lg, meta, november = _functional_tree()
+    for level in sr.LEVELS:
+        for t in lg[("native", level)].values():
+            t["pipeline_version"] = None
+    assert sr.functional(lg, meta, november, "v1")["FC4"]["pass"]
+
+
+def test_fc9_compares_h2_only():
+    """D17: what a variant moves is read at H = 2; an H = 0 row that
+    differs from November's (no variant runs there) is FC7's and FC8's
+    business, not FC9's."""
+    lg, meta, november = _functional_tree()
+    lg[("shared", 0)][0]["injection_diagnostics"]["block_format"] = "x"
+    assert sr.functional(lg, meta, november, "v1")["FC9"]["pass"]
+    lg[("shared", 2)][0]["injection_diagnostics"]["block_format"] = "x"
+    assert not sr.functional(lg, meta, november, "v1")["FC9"]["pass"]
+
+
+def test_fc11_flags_a_different_prompt_under_the_same_block():
+    """D18."""
+    lg, meta, november = _functional_tree()
+    lg[("replicated", 0)][1]["runtime"]["model_request"] = {"m": 2}
+    checks = sr.functional(lg, meta, november, "v1")
+    assert not checks["FC11"]["pass"]
+    assert checks["FC11"]["different_prompt"] == [1]
