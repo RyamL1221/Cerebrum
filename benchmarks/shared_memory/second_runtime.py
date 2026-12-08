@@ -303,7 +303,12 @@ def llm_score(judge: str):
 
 
 def judged(cells: Cells, judge: str) -> dict:
+    """Shared − replicated on ``judge``'s LLM score, over the users it
+    scored (the second judge scores the grid's fixed subset only)."""
     score = llm_score(judge)
+    cells = {key: {i: t for i, t in trials.items()
+                   if ((t.get("judges") or {}).get(judge) or {}).get("llm")}
+             for key, trials in cells.items()}
     out = {}
     for d in DIMENSIONS:
         try:
