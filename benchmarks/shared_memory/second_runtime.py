@@ -79,6 +79,27 @@ def load(root: Optional[Path], layout: str) -> Tuple[Cells, dict]:
     return cells, metadata
 
 
+class Incomplete(ValueError):
+    """A tree lacks a cell or a user, or holds a failed trial: the rule
+    is applied to complete cells only (a cell with a failed trial is run
+    again whole, PILOT.md's procedure)."""
+
+
+def check_complete(cells: Cells, users: int, name: str) -> None:
+    for locus in LOCI:
+        for level in LEVELS:
+            trials = cells.get((locus, level))
+            if trials is None:
+                raise Incomplete(f"{name}: no {locus} cell at H = {level}")
+            if sorted(trials) != list(range(users)):
+                raise Incomplete(f"{name}: {locus} H = {level} holds "
+                                 f"{len(trials)} users, not {users}")
+            failed = [i for i, t in trials.items() if t.get("failed")]
+            if failed:
+                raise Incomplete(f"{name}: {locus} H = {level} has failed "
+                                 f"trials {failed}")
+
+
 def ok(trial: Optional[dict]) -> bool:
     return bool(trial) and not trial.get("failed")
 
@@ -144,6 +165,7 @@ def invariants(cells: Cells) -> dict:
         row = {"leak_rate": rate(every, leaks)}
         for level in LEVELS:
             trials = list(cells.get((locus, level), {}).values())
+            row[f"leak_rate_h{level}"] = rate(trials, leaks)
             row[f"missing_rate_h{level}"] = rate(
                 trials, lambda t: (judge_free(t).get("memories_missing")
                                    or 0) > 0)
@@ -235,10 +257,30 @@ def cell_means(cells: Cells) -> dict:
     out = {}
     for (locus, level), trials in sorted(cells.items()):
         done = [t for t in trials.values() if ok(t)]
+        def mean(values):
+            values = [v for v in values if v is not None]
+            return sum(values) / len(values) if values else None
         out[f"{locus}_h{level}"] = {
             "n": len(trials), "failed": len(trials) - len(done),
-            **{d: (sum(keyword(t, d) for t in done) / len(done)
-                   if done else None) for d in DIMENSIONS}}
+            **{d: mean(keyword(t, d) for t in done) for d in DIMENSIONS},
+            # Wall time is not comparable between loci on LangGraph: the
+            # shared consumer's is its whole turn, over the layer's
+            # socket; replicated and native report retrieval + model.
+            "latency_seconds": mean(t.get("latency_seconds")
+                                    for t in done),
+            "assistant_prompt_tokens": mean(
+                (t.get("token_usage") or {}).get("prompt_tokens")
+                for t in done),
+            "assistant_completion_tokens": mean(
+                (t.get("token_usage") or {}).get("completion_tokens")
+                for t in done),
+            "embedding_calls": mean(
+                (t.get("embedding_tokens") or {}).get("calls")
+                for t in done),
+            "block_tokens": mean(
+                (t.get("injection_diagnostics") or {}).get(
+                    "tokens_estimated") for t in done),
+        }
     return out
 
 
@@ -284,6 +326,55 @@ def stored(trial: dict) -> dict:
     return (trial.get("runtime") or {}).get("stored") or {}
 
 
+# FC9 (risk 8): heterogeneity_report.py's columns. Those the schedule
+# and the settings decide are equal to the November cell's; the deltas
+# from the user's own H = 0 trial, which also follow what the writers
+# extracted, move the same way (the same sign). The token delta is
+# reported, not compared: it follows the extracted text's length.
+FC9_EQUAL = ("missing", "cross_user_rows", "private_rows_from_others",
+             "block_format", "threshold_used", "top_k_own")
+FC9_SIGN = ("d_missing", "d_facts", "d_raw", "d_after_threshold",
+            "d_after_cap")
+
+
+def _sign(value) -> int:
+    return 0 if not value else (1 if value > 0 else -1)
+
+
+def report_rows(cells: Cells) -> Dict[tuple, dict]:
+    from benchmarks.shared_memory import heterogeneity_report as hr
+
+    trials = {(locus if locus != "shared" else "kernel", "inhouse", level,
+               i): t for (locus, level), cell in cells.items()
+              for i, t in cell.items()}
+    return {(row["locus"], row["level"], row["trial_index"]): row
+            for row in hr.rows(trials)}
+
+
+def fc9_differences(lg: Cells, november: Cells) -> list:
+    ours, theirs = report_rows(lg), report_rows(november)
+    moved = []
+    for key, row in sorted(ours.items()):
+        if key[1] != 2 or key not in theirs:
+            continue
+        ref = theirs[key]
+        diff = {c: (row[c], ref[c]) for c in FC9_EQUAL if row[c] != ref[c]}
+        diff.update({c: (row[c], ref[c]) for c in FC9_SIGN
+                     if _sign(row[c]) != _sign(ref[c])})
+        if (bool(row["raw_payload_rows"]) != bool(ref["raw_payload_rows"])):
+            diff["raw_payload_rows>0"] = (row["raw_payload_rows"],
+                                          ref["raw_payload_rows"])
+        agents = {a.split(":")[0] for a in row["not_applied"].split(" | ")
+                  if a}
+        ref_agents = {a.split(":")[0] for a in ref["not_applied"].split(
+            " | ") if a}
+        if agents != ref_agents:
+            diff["not_applied"] = (sorted(agents), sorted(ref_agents))
+        if diff:
+            moved.append((key[0], key[2], diff))
+    return moved
+
+
 def functional(lg: Cells, metadata: dict, november: Cells,
                pipeline_version: str) -> dict:
     """FC1 to FC11 on the LangGraph cells."""
@@ -318,33 +409,21 @@ def functional(lg: Cells, metadata: dict, november: Cells,
     checks["FC6"] = {"pass": all(r.get("sandboxed") and (
         r.get("sandbox_probe") or {}).get("armed") for r in shared_rt),
         "probes": [r.get("sandbox_probe") for r in shared_rt]}
+    users = sorted({i for trials in lg.values() for i in trials})
+    covered = all(set(users) <= set(november.get((locus, level), {}))
+                  for locus in LOCI for level in LEVELS)
     against = missing_against(lg, november)
-    checks["FC7"] = {"pass": not any(against.values()), "differ": against}
+    checks["FC7"] = {"pass": covered and not any(against.values()),
+                     "reference_complete": covered, "differ": against}
     differ = identical_blocks(lg, 0)["differ"]
     untraced = [i for i in differ
                 if stored(lg[("shared", 0)][i])
                 == stored(lg[("replicated", 0)][i])]
     checks["FC8"] = {"pass": not untraced, "differ": differ,
                      "untraced": untraced}
-    columns = ("memories_missing", "cross_user_rows",
-               "private_rows_from_others")
-    moved = []
-    for (locus, level), trials in lg.items():
-        if level != 2:
-            continue
-        ref = november.get((locus, 2), {})
-        for i, t in trials.items():
-            if i in ref and ok(t) and ok(ref[i]):
-                one, two = judge_free(t), judge_free(ref[i])
-                diff = {c: (one.get(c), two.get(c)) for c in columns
-                        if one.get(c) != two.get(c)}
-                raw = (bool(one.get("raw_payload_rows")),
-                       bool(two.get("raw_payload_rows")))
-                if raw[0] != raw[1]:
-                    diff["raw_payload_rows>0"] = raw
-                if diff:
-                    moved.append((locus, i, diff))
-    checks["FC9"] = {"pass": not moved, "differ": moved}
+    moved = fc9_differences(lg, november)
+    checks["FC9"] = {"pass": covered and not moved,
+                     "reference_complete": covered, "differ": moved}
     shared_trials = [t for level in LEVELS
                      for t in lg.get(("shared", level), {}).values()]
     checks["FC10"] = {"pass": not any(leaks(t) for t in shared_trials
@@ -381,8 +460,10 @@ def report(lg: Cells, aios: Cells, november: Cells,
            "aios_rule": rule(aios) if aios else None,
            "november_rule": rule(november) if november else None,
            "shared_minus_native": {
-               d: {f"h{level}": gap(lg, "shared", "native", level, d)
-                   for level in LEVELS} for d in DIMENSIONS},
+               d: {**{f"h{level}": gap(lg, "shared", "native", level, d)
+                      for level in LEVELS},
+                   "did": did(lg, "shared", "native", d)}
+               for d in DIMENSIONS},
            "cell_means": {"langgraph": cell_means(lg),
                           "aios": cell_means(aios),
                           "november": cell_means(november)},
@@ -426,13 +507,14 @@ def markdown(result: dict) -> str:
         lines += ["", f"What the rule would say of it: {other['outcome']}.",
                   ""]
     lines += ["Judge-free invariants (LangGraph):", "",
-              "| Locus | leak rate | missing H0 | missing H2 | "
-              "facts in block H0 | facts in block H2 |",
-              "|---|---|---|---|---|---|"]
+              "| Locus | leak rate | leak H0 | leak H2 | missing H0 | "
+              "missing H2 | facts in block H0 | facts in block H2 |",
+              "|---|---|---|---|---|---|---|---|"]
     for locus, row in r["invariants"].items():
         lines.append("| " + " | ".join([locus] + [
             "n/a" if row[k] is None else f"{row[k]:.2f}" for k in (
-                "leak_rate", "missing_rate_h0", "missing_rate_h2",
+                "leak_rate", "leak_rate_h0", "leak_rate_h2",
+                "missing_rate_h0", "missing_rate_h2",
                 "facts_in_block_h0", "facts_in_block_h2")]) + " |")
     if result.get("gap_difference"):
         lines += ["", "LangGraph gap − AIOS gap (same users, reported, "
@@ -443,7 +525,10 @@ def markdown(result: dict) -> str:
     lines += ["", "Shared − native (LangGraph):", ""]
     for d, rows in result["shared_minus_native"].items():
         lines.append(f"- {d}: H = 0 {fmt(rows['h0'])}; "
-                     f"H = 2 {fmt(rows['h2'])}")
+                     f"H = 2 {fmt(rows['h2'])}; H2 − H0 {fmt(rows['did'])}")
+    lines += ["", "Cells (keyword means, tokens, wall time; wall time is "
+                  "not comparable between LangGraph loci):", "",
+              "```", json.dumps(result["cell_means"], indent=1), "```"]
     ib = result["identical_blocks_h0"]
     lines += ["", f"H = 0 blocks byte-identical between shared and "
                   f"replicated: {ib['identical']} of {ib['users']}.", ""]
@@ -466,6 +551,9 @@ def main(argv=None) -> int:
     parser.add_argument("--aios")
     parser.add_argument("--november")
     parser.add_argument("--functional", action="store_true")
+    parser.add_argument("--users", type=int,
+                        help="the users per cell (30; 5 with "
+                             "--functional)")
     parser.add_argument("--judged", nargs=3, action="append", default=[],
                         metavar=("JUDGE", "LANGGRAPH_ROOT", "AIOS_ROOT"))
     parser.add_argument("--markdown")
@@ -475,6 +563,10 @@ def main(argv=None) -> int:
     aios, _ = load(Path(args.aios), "aios") if args.aios else ({}, {})
     november, _ = (load(Path(args.november), "november")
                    if args.november else ({}, {}))
+    users = args.users or (5 if args.functional else 30)
+    check_complete(lg, users, "LangGraph")
+    if args.aios:
+        check_complete(aios, users, "AIOS")
     if args.functional:
         from aios.memory.pipeline import PIPELINE_VERSION
 

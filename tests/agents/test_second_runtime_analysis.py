@@ -106,3 +106,85 @@ def test_fc8_and_fc11_trace_h0_differences():
     assert checks["FC8"] == {"pass": True, "differ": [1], "untraced": []}
     assert checks["FC11"]["pass"] and checks["FC11"]["same_prompt"] == [0]
     assert checks["FC6"]["pass"] and checks["FC1"]["pass"]
+
+
+def test_b_and_c_must_hold_on_the_same_dimension(monkeypatch):
+    """(b) on Profile only and (c) on Integration only is MIXED: the
+    rule asks for both on one dimension."""
+    lg = cells(0.0, 0.8)
+    # Integration: a gap at H = 2 below the margin; its DiD still > 0.
+    for level, delta in ((0, -0.5), (2, 0.1)):
+        for i, t in lg[("shared", level)].items():
+            t["kw"]["integration"] = 3 + delta + (0.05 if i % 2 else -0.05)
+    # Profile: a gap at H = 2 that does not grow from H = 0.
+    for i, t in lg[("shared", 0)].items():
+        t["kw"]["profile"] = 3 + 0.9 + (0.05 if i % 2 else -0.05)
+    result = sr.rule(lg)
+    assert result["conditions"]["b_dimensions"] == ["profile"]
+    assert result["conditions"]["bc_dimensions"] == []
+    # (a) fails too here (Profile at H = 0): NOT REPRODUCED by (g).
+    assert result["outcome"] == "NOT REPRODUCED"
+
+
+def test_an_incomplete_tree_is_an_error_not_an_outcome():
+    lg = cells(0.0, 0.8)
+    with pytest.raises(sr.Incomplete):
+        sr.check_complete(lg, 30, "LangGraph")  # no native cell
+    for level in (0, 2):
+        lg[("native", level)] = dict(lg[("replicated", level)])
+    sr.check_complete(lg, 30, "LangGraph")
+    lg[("shared", 2)][3] = {**lg[("shared", 2)][3], "failed": True}
+    with pytest.raises(sr.Incomplete):
+        sr.check_complete(lg, 30, "LangGraph")
+    del lg[("shared", 0)][5]
+    with pytest.raises(sr.Incomplete):
+        sr.check_complete(lg, 30, "LangGraph")
+
+
+def _functional_tree():
+    def make(locus, level, i, missing=0):
+        return trial(
+            i, 3, 3, missing=missing, pipeline_version="v1",
+            variants_applied={}, variants_not_applied={},
+            writer_attempt_settings={"profile_agent": [{}],
+                                     "task_agent": [{}]},
+            writer_stored_rows={"profile_agent": 1, "task_agent": 1},
+            assistant_response="A.",
+            injection_diagnostics={"block_text": "b", "after_cap": 2,
+                                   "after_threshold": 2},
+            runtime={"layer_counts": {"chat_json": 2, "search": 2,
+                                      "write": 2, "chat": 1, "turn": 1},
+                     "model_request": {"m": 1}, "stored": {"p": "x"},
+                     "model": {"model": "q"}})
+    lg = {(locus, level): {i: make(locus, level, i) for i in range(2)}
+          for locus in sr.LOCI for level in sr.LEVELS}
+    meta = {k: {"run_settings": {"runtime": {
+        "runtime": "langgraph", "model": {"model": "q"},
+        "sandboxed": True, "sandbox_probe": {"armed": True}}}}
+        for k in lg}
+    import copy
+    return lg, meta, copy.deepcopy(lg)
+
+
+def test_the_functional_check_passes_a_tree_that_agrees():
+    lg, meta, november = _functional_tree()
+    checks = sr.functional(lg, meta, november, "v1")
+    assert all(c["pass"] for c in checks.values()), {
+        k: v for k, v in checks.items() if not v["pass"]}
+
+
+def test_fc4_fc5_fc7_and_fc9_fail_on_their_own_faults():
+    lg, meta, november = _functional_tree()
+    assert not sr.functional(lg, meta, november, "v2")["FC4"]["pass"]
+    lg[("shared", 2)][1]["runtime"]["layer_counts"]["write"] = 1
+    assert not sr.functional(lg, meta, november, "v1")["FC5"]["pass"]
+    lg, meta, november = _functional_tree()
+    lg[("replicated", 2)][0]["judge_free"]["memories_missing"] = 1
+    checks = sr.functional(lg, meta, november, "v1")
+    assert not checks["FC7"]["pass"] and not checks["FC9"]["pass"]
+    lg, meta, november = _functional_tree()
+    lg[("replicated", 2)][1]["injection_diagnostics"]["after_cap"] = 1
+    assert not sr.functional(lg, meta, november, "v1")["FC9"]["pass"]
+    # A missing reference fails FC7 and FC9; it is not a pass.
+    checks = sr.functional(lg, meta, {}, "v1")
+    assert not checks["FC7"]["pass"] and not checks["FC9"]["pass"]
