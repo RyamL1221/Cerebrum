@@ -112,6 +112,9 @@ class LangGraphCell:
         self.probe: Optional[dict] = None
         env = {k: v for k, v in os.environ.items()
                if not k.startswith("LAYER_")}
+        # The settings report as the layer's own process gives it (FC4
+        # reads its library version); the harness's otherwise.
+        self.layer_report: Optional[dict] = None
         argv = [sys.executable, "-m", "cerebrum.runtimes.langgraph.runner"]
         setup: Dict[str, Any] = {"op": "setup", "locus": self.locus,
                                  "llms": assistant_llms}
@@ -122,8 +125,13 @@ class LangGraphCell:
             control_key = secrets.token_hex(16)
             self._start_layer(agents_sock, control_sock, agents_key,
                               control_key)
+            self.layer_report = self.control.call("settings")
             setup["agents_socket"] = agents_sock
             env["LAYER_AGENTS_KEY"] = agents_key
+            # The agents' process is given no store path or settings.
+            for name in [k for k in env
+                         if k.startswith("CEREBRUM_LANGGRAPH_")]:
+                env.pop(name)
             if use_sandbox:
                 if not sandbox.available():
                     raise RuntimeError(
@@ -133,7 +141,9 @@ class LangGraphCell:
                                            self.model.base_url)
                 if not self.probe["armed"]:
                     raise RuntimeError(f"sandbox not armed: {self.probe}")
-                argv = sandbox.wrap(argv, self.store_root, agents_sock)
+                argv = sandbox.wrap(argv, self.store_root, agents_sock,
+                                    hidden=(os.path.join(self.sockets,
+                                                         "layer.json"),))
                 self.sandboxed = True
         else:
             setup["model"] = self.model.as_dict()

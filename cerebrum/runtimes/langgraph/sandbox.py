@@ -18,8 +18,10 @@ def _literal(path: str) -> str:
     return '"' + os.path.realpath(path).replace('"', '\\"') + '"'
 
 
-def profile(store_dir: str, agents_socket: str) -> str:
-    """The sandbox profile (SBPL; later rules win)."""
+def profile(store_dir: str, agents_socket: str,
+            hidden: tuple = ()) -> str:
+    """The sandbox profile (SBPL; later rules win). ``hidden`` are more
+    paths the agents may not read (the layer's spec file)."""
     store = _literal(store_dir)
     return "\n".join([
         "(version 1)",
@@ -29,6 +31,8 @@ def profile(store_dir: str, agents_socket: str) -> str:
         f"{_literal(agents_socket)})))",
         f"(deny file-read* (subpath {store}))",
         f"(deny file-write* (subpath {store}))",
+        *(f"(deny file-read* (literal {_literal(path)}))"
+          for path in hidden),
     ])
 
 
@@ -42,9 +46,20 @@ def available() -> bool:
     return done.returncode == 0
 
 
-def wrap(argv: List[str], store_dir: str, agents_socket: str) -> List[str]:
+def wrap(argv: List[str], store_dir: str, agents_socket: str,
+         hidden: tuple = ()) -> List[str]:
     """``argv`` run inside the sandbox."""
-    return ["sandbox-exec", "-p", profile(store_dir, agents_socket), *argv]
+    return ["sandbox-exec", "-p",
+            profile(store_dir, agents_socket, hidden), *argv]
+
+
+def armed(result: dict) -> bool:
+    """The probe shows the sandbox's own denials: both the store and the
+    model's server refused with PermissionError inside, while the server
+    answered outside (else the probe proves nothing)."""
+    return (result.get("store") == "PermissionError"
+            and result.get("model_server") == "PermissionError"
+            and result.get("outside") == "connected")
 
 
 PROBE = r"""
@@ -66,7 +81,9 @@ print(json.dumps(out))
 
 def probe(store_dir: str, agents_socket: str, model_url: str) -> dict:
     """FC6: inside the sandbox, list the store's directory and connect
-    to the model's server; both must fail. Returns what each did."""
+    to the model's server; both must be refused by the sandbox
+    (PermissionError), and the server must answer outside it. Returns
+    what each did."""
     from urllib.parse import urlparse
 
     url = urlparse(model_url)
@@ -76,8 +93,14 @@ def probe(store_dir: str, agents_socket: str, model_url: str) -> dict:
     done = subprocess.run(argv, capture_output=True, text=True,
                           timeout=60)
     import json
+    import socket
 
     result = json.loads(done.stdout.strip().splitlines()[-1])
-    result["armed"] = (result["store"] != "read"
-                       and result["model_server"] != "connected")
+    try:
+        socket.create_connection((url.hostname or "127.0.0.1",
+                                  url.port or 80), timeout=3).close()
+        result["outside"] = "connected"
+    except OSError as e:
+        result["outside"] = type(e).__name__
+    result["armed"] = armed(result)
     return result

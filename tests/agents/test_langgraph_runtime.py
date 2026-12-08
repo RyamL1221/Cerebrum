@@ -520,8 +520,10 @@ def test_the_sandbox_denies_the_store_and_the_network(tmp_path):
     store.mkdir()
     result = sandbox.probe(str(store), str(tmp_path / "a.sock"),
                            "http://127.0.0.1:11434")
-    assert result == {"store": "PermissionError",
-                      "model_server": "PermissionError", "armed": True}
+    assert result["store"] == "PermissionError"
+    assert result["model_server"] == "PermissionError"
+    # Armed only when the server answered outside the sandbox.
+    assert result["armed"] is (result["outside"] == "connected")
 
 
 @pytest.mark.parametrize("method, cell", [
@@ -536,3 +538,108 @@ def test_the_reports_read_the_langgraph_cells_by_locus(method, cell):
     assert hr.cell_of({"config_snapshot": {"provider": "mem0"}},
                       method) == cell
     assert locus_of(method) == cell[0]
+
+
+# -- Review fixes (rule 6) ------------------------------------------------
+
+def test_a_v2_writers_calls_count_to_the_canonical_user():
+    """FC5: a V2 alias's calls count to the user's canonical id."""
+    the_layer = layer()
+    token = the_layer.host.open_session("u20")
+    run_trial(the_layer, shared_agents(the_layer), "u20", token,
+              variants={"profile_agent": "V2"})
+    counts = the_layer.control("counts", {"user_id": "u20"})
+    assert counts["chat_json"] == 2 and counts["write"] == 2
+
+
+def test_the_counts_wait_for_the_turn():
+    """FC5: the turn stored after the reply is counted before the counts
+    are read (they drain the layer's background writes)."""
+    the_layer = layer()
+    the_layer.host.provider.delay = 0.3
+    the_layer.chat("assistant_agent", None,
+                   [{"role": "user", "content": "hi"}], user_id="u21")
+    assert the_layer.control("counts", {"user_id": "u21"}).get("turn") == 1
+
+
+def test_a_failed_turn_is_released_under_the_canonical_user():
+    the_layer = layer()
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("store down")
+    # An exception that escapes the library's write (which releases a
+    # failed store write itself).
+    the_layer.host.serve_request = broken
+    the_layer.chat("assistant_agent", None,
+                   [{"role": "user", "content": "hi"}], user_id="Alice")
+    the_layer.drain()
+    assert the_layer.host.barrier.stats()["pending_by_user"] == {}
+
+
+def test_an_agents_call_without_a_session_is_refused():
+    the_layer = layer()
+    the_layer.require_session = True
+    with pytest.raises(PermissionError):
+        the_layer.serve("profile_agent", None, "search",
+                        {"content": "x", "user_id": "someone"})
+    with pytest.raises(PermissionError):
+        the_layer.chat("assistant_agent", None,
+                       [{"role": "user", "content": "x"}], user_id="x")
+
+
+def test_the_layers_store_gets_the_kernels_inhouse_settings():
+    from cerebrum.runtimes.langgraph.layer import store_settings
+
+    config = {"chroma_inhouse": {"path": "/kernel/path",
+                                 "collection_prefix": "p_"}}
+    got = store_settings(config, "/layer")["chroma_inhouse"]
+    assert got == {"path": "/layer/chroma", "collection_prefix": "p_"}
+
+
+@pytest.mark.parametrize("result, armed", [
+    ({"store": "PermissionError", "model_server": "PermissionError",
+      "outside": "connected"}, True),
+    ({"store": "PermissionError", "model_server": "ConnectionRefusedError",
+      "outside": "connected"}, False),
+    ({"store": "FileNotFoundError", "model_server": "PermissionError",
+      "outside": "connected"}, False),
+    ({"store": "PermissionError", "model_server": "PermissionError",
+      "outside": "ConnectionRefusedError"}, False),
+])
+def test_the_sandbox_is_armed_only_by_its_own_denials(result, armed):
+    from cerebrum.runtimes.langgraph import sandbox
+
+    assert sandbox.armed(result) is armed
+
+
+def test_the_agents_process_keeps_native_output_off_the_protocol():
+    """Anything written to file descriptor 1 in the agents' process goes
+    to standard error, not into the protocol stream."""
+    code = """
+import os, sys
+from cerebrum.runtimes.langgraph import runner
+out = runner.protocol_stream()
+os.write(1, b"native noise\\n")
+out.write("protocol\\n"); out.flush()
+"""
+    done = subprocess.run([sys.executable, "-c", code], cwd=ROOT,
+                          capture_output=True, text=True, timeout=60)
+    assert done.stdout == "protocol\n", done.stdout
+    assert "native noise" in done.stderr
+
+
+def test_a_shared_agents_error_is_its_result_as_the_kernels():
+    """As AIOS's kernel agents: an exception is the turn's result."""
+    the_layer = layer()
+    agents = shared_agents(the_layer)
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("layer down")
+    agents["assistant_agent"].memory.chat = broken
+    agents["profile_agent"].memory.chat_json = broken
+    agents["assistant_agent"].user_id = "u22"
+    agents["profile_agent"].user_id = "u22"
+    assert agents["assistant_agent"].run("hi")["result"].startswith(
+        "Error: ")
+    result = agents["profile_agent"].run(json.dumps(PROFILE))
+    assert result["writer_failed"] or result["result"].startswith("Error")

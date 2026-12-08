@@ -144,6 +144,14 @@ class _SharedWriter:
     def run(self, task_input: str) -> dict:
         if parse_v2_session(task_input) is not None:
             raise ValueError("the LangGraph writers run benchmark v1 only")
+        try:
+            return self._run(task_input)
+        except Exception as e:  # as the kernel's writers answer
+            return {"agent_name": self.agent_name, "result": f"Error: {e}",
+                    "written": None,
+                    "token_usage": self.extractor.token_usage}
+
+    def _run(self, task_input: str) -> dict:
         self.extractor.llms = self.llms
         extraction = self.extractor.extract(task_input)
         report = extraction.report()
@@ -238,9 +246,13 @@ class SharedAssistantAgent:
         messages = [{"role": "system", "content": self.system_prompt},
                     {"role": "user", "content": task_input}]
         retrieval = dict(self.retrieval) if self.retrieval else None
-        response = self.memory.chat(messages, llms=self.llms,
-                                    user_id=self.user_id,
-                                    retrieval=retrieval)
+        try:
+            response = self.memory.chat(messages, llms=self.llms,
+                                        user_id=self.user_id,
+                                        retrieval=retrieval)
+        except Exception as e:  # as the kernel's assistant answers
+            return {"agent_name": self.agent_name, "result": f"Error: {e}",
+                    "rounds": 0}
         result = {"agent_name": self.agent_name,
                   "result": response["response"]["response_message"],
                   "rounds": 1}
