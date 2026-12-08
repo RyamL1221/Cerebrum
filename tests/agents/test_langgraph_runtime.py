@@ -738,3 +738,193 @@ def test_the_trial_reads_the_layers_version_and_the_agents_usage(
     result = pipeline.run_trial(trial)
     assert result.pipeline_version == version
     assert result.embedding_tokens.calls == calls
+    # The shared consumer's latency is its turn; its injection is the
+    # layer's, reported as the kernel's (P02, P03).
+    if locus == "shared":
+        assert result.latency_seconds == 1.0
+        assert result.retrieval_log.injection_status == "confirmed"
+    else:
+        assert result.latency_seconds == pytest.approx(0.3)
+
+
+def test_a_writers_error_text_reaches_the_runtime_record():
+    """P04: a writer's caught error reaches ``runtime.stored``, which the
+    analysis reads."""
+    from benchmarks.shared_memory.models import (
+        SyntheticProfile, SyntheticTaskContext, SyntheticTrialData)
+    from benchmarks.shared_memory.pipeline import MethodPipeline
+
+    out = _cell_out("shared")
+    out["results"]["profile_agent"] = {"result": "Error: layer down",
+                                       "written": None}
+    pipeline = MethodPipeline("lg_shared_inhouse")
+    pipeline._langgraph_cell = _FakeCell(out)
+    pipeline._variants = None
+    result = pipeline.run_trial(SyntheticTrialData(
+        user_id="u", profile=SyntheticProfile(**PROFILE),
+        task_context=SyntheticTaskContext(**TASK),
+        follow_up_query="next?", plausible_actions=[]))
+    assert result.runtime["stored"]["profile_agent"] == "Error: layer down"
+
+
+# -- Mutation survivors pinned (rule 6) --------------------------------
+
+def test_sdk_requests_are_refused_even_when_the_apis_load_later():
+    """The agents' process refuses SDK requests before the agents import
+    the SDK's API modules (R01)."""
+    code = """
+from cerebrum.runtimes.langgraph import runner
+runner._refuse_sdk()
+from cerebrum.llm import apis
+from cerebrum.memory import apis as mem
+for call in (lambda: apis.llm_chat(agent_name="a", messages=[]),
+             lambda: mem.create_memory("a", "x", {})):
+    try:
+        call()
+    except runner.SdkRequestRefused:
+        print("refused")
+"""
+    out = subprocess.run([sys.executable, "-c", code], cwd=ROOT,
+                         capture_output=True, text=True, timeout=60)
+    assert out.stdout.split() == ["refused", "refused"], out.stderr
+
+
+def test_the_runner_applies_variants_in_the_shared_locus(monkeypatch):
+    """The shared locus's variants are applied as the kernel's (R05)."""
+    from cerebrum.runtimes.langgraph import runner
+
+    the_layer = layer()
+    monkeypatch.setattr(runner, "build_agents",
+                        lambda setup: shared_agents(the_layer))
+    cell = runner.Cell({"locus": "shared", "llms": None})
+    token = the_layer.host.open_session("u40")
+    out = cell.trial({
+        "user_id": "u40", "profile": json.dumps(PROFILE),
+        "task": json.dumps(TASK), "query": "next?",
+        "variants": {"task_agent": "V1", "assistant_agent": "V4"},
+        "session_token": token, "extra_metadata": {}})
+    assert out["codes"] == {"task_agent": "V1", "assistant_agent": "V4"}
+    assert out["results"]["task_agent"]["written"]["sharing_policy"] == \
+        "private"
+
+
+def test_the_extractor_sends_each_attempts_decoding():
+    """A retry's raised temperature and moved seed reach the model (A09)."""
+    sent = []
+
+    def call(messages, llms, fmt):
+        sent.append(llms)
+        return {"response": {"response_message": "not json"},
+                "token_usage": None}
+    from cerebrum.example.agents.writer_formats import PROFILE_FORMAT
+    extractor = lg.LangGraphExtractor("profile", "p", PROFILE_FORMAT, call)
+    extractor.llms = [{"name": "q", "temperature": 0.0, "seed": 1}]
+    extractor.extract("{}")
+    assert sent[0][0]["seed"] == 1 and sent[1][0]["seed"] == 2
+    assert sent[1][0]["temperature"] != 0.0
+
+
+def test_the_route_reports_token_usage_by_kind():
+    reply = OllamaRoute(MODEL, ScriptedChat()).chat(
+        [{"role": "user", "content": "hi"}])
+    assert reply["token_usage"] == {"prompt_tokens": 3,
+                                    "completion_tokens": 2,
+                                    "total_tokens": 5}
+
+
+def test_an_own_model_assistant_records_its_request(tmp_path):
+    """FC11 compares the replicated consumer's request (A08)."""
+    from cerebrum.example.agents.replicated.agents import ReplicatedMemory
+
+    memory = ReplicatedMemory("inhouse", settings_report(MEMORY),
+                              provider=InHouseProvider(),
+                              tombstones_path=str(tmp_path / "t.sqlite"))
+    route = OllamaRoute(MODEL, ScriptedChat())
+    agent = lg.LGReplicatedAssistantAgent("assistant_agent", memory, route)
+    agent.user_id = "u41"
+    result = agent.run("hi")
+    assert result["model_request"] == route.last_request is not None
+
+
+def test_a_cell_refuses_to_start_while_a_kernel_answers():
+    """FC2's check in the cell (C01)."""
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from benchmarks.shared_memory.langgraph_cell import (
+        KernelListening, check_no_kernel)
+
+    class Status(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, *a):
+            pass
+    server = HTTPServer(("127.0.0.1", 0), Status)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        with pytest.raises(KernelListening):
+            check_no_kernel(f"http://127.0.0.1:{server.server_port}")
+    finally:
+        server.shutdown()
+    check_no_kernel(f"http://127.0.0.1:{server.server_port}")
+
+
+def test_the_layer_stores_no_turn_without_auto_extract():
+    the_layer = layer(auto_extract=False)
+    the_layer.chat("assistant_agent", None,
+                   [{"role": "user", "content": "hi"}], user_id="u42")
+    the_layer.drain()
+    assert the_layer.host.audit_rows("u42")["rows"] == []
+
+
+def test_a_turn_counts_in_its_sessions_quota_bucket():
+    """Y07: each session its own bucket (one write each here)."""
+    the_layer = layer(write_quota={"enabled": True, "max_writes": 1})
+    for n in range(2):
+        token = the_layer.host.open_session("u43")
+        for _ in range(2):
+            the_layer.chat("assistant_agent", token,
+                           [{"role": "user", "content": f"hi {n}"}],
+                           user_id="u43")
+            the_layer.drain()
+    # One turn admitted per session's bucket, the second of each refused.
+    assert len(the_layer.host.audit_rows("u43")["rows"]) == 2
+
+
+def test_a_failed_injection_is_reported():
+    the_layer = layer()
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("store down")
+    the_layer.host.memory_pipeline = broken
+    reply = the_layer.chat("assistant_agent", None,
+                           [{"role": "user", "content": "hi"}],
+                           user_id="u44")
+    assert reply["injection_diagnostics"]["injection_error"] == (
+        "RuntimeError: store down")
+
+
+def test_the_shared_writers_other_branches():
+    the_layer = layer()
+    writer = shared_agents(the_layer)["profile_agent"]
+    with pytest.raises(ValueError):
+        writer.run(json.dumps({"v2_session": {"session": 1,
+                                              "events": []}}))
+    writer.user_id = ""
+    assert writer.run(json.dumps(PROFILE))["written"] is None
+    assert the_layer.counts.get("", {}).get("write") is None
+    writer.user_id = "u45"
+    writer.run(json.dumps(PROFILE))
+    again = writer.run(json.dumps(PROFILE))
+    assert again["written"]["memory_type"] == "profile"
+    assert again["stored_rows"] == 1
+
+
+def test_the_sandbox_profile_denies_writes_and_hidden_paths(tmp_path):
+    from cerebrum.runtimes.langgraph import sandbox
+
+    text = sandbox.profile(str(tmp_path), str(tmp_path / "a.sock"),
+                           hidden=(str(tmp_path / "layer.json"),))
+    real = os.path.realpath(str(tmp_path))
+    assert f'(deny file-write* (subpath "{real}"))' in text
+    assert f'(deny file-read* (literal "{real}/layer.json"))' in text
