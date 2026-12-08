@@ -1751,8 +1751,11 @@ class EvaluationOrchestrator:
             run_settings=self._run_settings(),
             run_id=self._recorded_run_id(),
         )
-        cell = getattr(pipeline, "_langgraph_cell", None) \
-            if methods_to_run else None
+        # A cell the pipeline actually started (not an attribute a test
+        # double answers for any name).
+        cell = (vars(pipeline).get("_langgraph_cell")
+                if methods_to_run and hasattr(pipeline, "__dict__")
+                else None)
         if cell is not None:
             # A LangGraph cell (Subtask 22): no kernel ran; its settings
             # are the layer's report, from the same memory block.
