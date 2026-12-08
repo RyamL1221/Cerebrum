@@ -643,3 +643,98 @@ def test_a_shared_agents_error_is_its_result_as_the_kernels():
         "Error: ")
     result = agents["profile_agent"].run(json.dumps(PROFILE))
     assert result["writer_failed"] or result["result"].startswith("Error")
+
+
+# -- Verification fixes (rule 6) -----------------------------------------
+
+def test_a_shared_writers_error_keeps_its_extraction_report():
+    """A write that raises is the writer's result, as the kernel's, with
+    the extraction's report (its attempts), so FC5 counts its calls."""
+    the_layer = layer()
+    agents = shared_agents(the_layer)
+    writer = agents["profile_agent"]
+    writer.user_id = "u30"
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("layer down")
+    writer.memory.search = broken
+    result = writer.run(json.dumps(PROFILE))
+    assert result["result"] == "Error: layer down"
+    assert len(result["writer_attempt_settings"]) == 1
+
+
+def test_a_closed_session_is_refused_for_every_agent_call():
+    from aios.memory.pipeline import UnknownSession
+
+    the_layer = layer()
+    the_layer.require_session = True
+    token = the_layer.host.open_session("u31")
+    the_layer.host.close_session(token)
+    for call in (
+            lambda: the_layer.serve("a", token, "chat_json", {
+                "messages": [{"role": "user", "content": "{}"}],
+                "response_format": None}),
+            lambda: the_layer.serve("a", token, "search",
+                                    {"content": "x"})):
+        with pytest.raises(UnknownSession):
+            call()
+
+
+class _FakeCell:
+    locus = "shared"
+    report = {"pipeline_version": "harness"}
+    layer_report = {"pipeline_version": "layer"}
+
+    def __init__(self, out, locus="shared"):
+        self.out, self.locus = out, locus
+
+    def trial(self, *args):
+        return self.out
+
+    def runtime_record(self):
+        return {"runtime": "langgraph"}
+
+
+def _cell_out(locus):
+    writer = {"written": {"owner_agent": "p", "memory_type": "profile",
+                          "sharing_policy": "shared", "user_id": "u"},
+              "stored_rows": 1, "writer_attempt_settings": [{}],
+              "token_usage": None}
+    assistant = {"result": "A.", "injection_diagnostics": {},
+                 "turn_seconds": 1.0,
+                 "timing": {"retrieve_seconds": 0.1, "llm_seconds": 0.2},
+                 "backend_usage": {"embedding_tokens": {"calls": 9}}}
+    out = {"results": {"profile_agent": writer, "task_agent": writer,
+                       "assistant_agent": assistant},
+           "codes": {}, "not_applied": {}, "user_ids": ["u"]}
+    if locus == "shared":
+        out["layer_cost"] = {"backend_llm_tokens": {},
+                             "embedding_tokens": {"calls": 4}}
+    else:
+        out["backend_usage"] = {"backend_llm_tokens": {},
+                                "embedding_tokens": {"calls": 7}}
+    return out
+
+
+@pytest.mark.parametrize("locus, method, version, calls", [
+    ("shared", "lg_shared_inhouse", "layer", 4),
+    ("replicated", "lg_replicated_inhouse", None, 7),
+])
+def test_the_trial_reads_the_layers_version_and_the_agents_usage(
+        locus, method, version, calls):
+    """FC4 reads the layer process's own library version; a replicated
+    trial's backend usage is the agents' process's count."""
+    from benchmarks.shared_memory.models import (
+        SyntheticProfile, SyntheticTaskContext, SyntheticTrialData)
+    from benchmarks.shared_memory.pipeline import MethodPipeline
+
+    pipeline = MethodPipeline(method)
+    pipeline._langgraph_cell = _FakeCell(_cell_out(locus), locus)
+    pipeline._variants = None
+    trial = SyntheticTrialData(
+        user_id="u", profile=SyntheticProfile(**PROFILE),
+        task_context=SyntheticTaskContext(**TASK),
+        follow_up_query="next?", plausible_actions=[])
+    result = pipeline.run_trial(trial)
+    assert result.pipeline_version == version
+    assert result.embedding_tokens.calls == calls

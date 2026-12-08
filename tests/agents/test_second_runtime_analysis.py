@@ -188,3 +188,40 @@ def test_fc4_fc5_fc7_and_fc9_fail_on_their_own_faults():
     # A missing reference fails FC7 and FC9; it is not a pass.
     checks = sr.functional(lg, meta, {}, "v1")
     assert not checks["FC7"]["pass"] and not checks["FC9"]["pass"]
+
+
+def test_an_error_answer_is_a_failed_trial():
+    lg = cells(0.0, 0.8)
+    for level in (0, 2):
+        lg[("native", level)] = dict(lg[("replicated", level)])
+    lg[("shared", 2)][4] = {**lg[("shared", 2)][4],
+                            "assistant_response": "Error: layer down"}
+    with pytest.raises(sr.Incomplete):
+        sr.check_complete(lg, 30, "LangGraph")
+
+
+def test_a_failed_reference_trial_does_not_cover_fc7():
+    lg, meta, november = _functional_tree()
+    november[("shared", 2)][1]["failed"] = True
+    assert not sr.functional(lg, meta, november, "v1")["FC7"]["pass"]
+
+
+def test_the_reported_measures():
+    lg = cells(0.0, 0.8)
+    for level in (0, 2):
+        lg[("native", level)] = dict(lg[("replicated", level)])
+    for cell in lg.values():
+        for t in cell.values():
+            t.update(latency_seconds=2.0,
+                     token_usage={"prompt_tokens": 10,
+                                  "completion_tokens": 3},
+                     embedding_tokens={"calls": 6},
+                     injection_diagnostics={"tokens_estimated": 50})
+    result = sr.report(lg, {}, {}, {})
+    means = result["cell_means"]["langgraph"]["shared_h2"]
+    assert (means["latency_seconds"], means["assistant_prompt_tokens"],
+            means["embedding_calls"], means["block_tokens"]) == (
+                2.0, 10, 6, 50)
+    assert "did" in result["shared_minus_native"]["profile"]
+    assert "leak_rate_h2" in result["rule"]["invariants"]["shared"]
+    assert "H2 − H0" in sr.markdown(result)

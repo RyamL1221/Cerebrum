@@ -157,8 +157,13 @@ class MemoryLayer:
             self.counts.setdefault(str(uid), Counter())[kind] += 1
 
     def _check_session(self, session_token: Optional[str]) -> None:
-        if self.require_session and not session_token:
+        """A deployed layer serves an agent's call only in an open
+        session (an unknown or closed token raises ``UnknownSession``)."""
+        if not self.require_session:
+            return
+        if not session_token:
             raise PermissionError("an agent's call needs a session")
+        self.host.sessions.user_of(session_token)
 
     # -- the agents' calls --------------------------------------------
 
