@@ -12,7 +12,7 @@
     "file": "lme_v1.jsonl",
     "converter": "benchmarks/shared_memory/longmemeval.py",
     "format": "lme-derived/1",
-    "sha256": "07aac111d2e68d05e3199ac772a75c96df332ac45a9884cc4b1e3aec36e60b91",
+    "sha256": "dcde593accdc31db7d04c658527958517ed9f0a8494b4f3b4ba48916a6401060",
     "committed": false
   }
 }

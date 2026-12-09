@@ -13,7 +13,8 @@ type, one record per question:
   knowledge-update and multi-session. Extension: the next 30
   multi-session.
 - **What a writer stores** (decisions 4, 5): each user turn of the
-  question's sessions, cut at its first 300 words; no assistant turn.
+  question's sessions, cut at its first 300 words; no assistant turn,
+  and no user turn with no text (``empty_user_turns``).
 - **The split** (decision 6): session j (1-based, the file's order) to
   ``WRITERS[(j - 1) % 3]``; the question at session S + 1.
 
@@ -131,6 +132,7 @@ def convert_question(q: dict, role: str) -> dict:
     sessions = []
     evidence_events, evidence_sessions = [], []
     assistant_evidence = 0
+    empty = 0
     triples = zip(q["haystack_session_ids"], q["haystack_dates"],
                   q["haystack_sessions"])
     for j, (sid, date, turns) in enumerate(triples, start=1):
@@ -139,6 +141,14 @@ def convert_question(q: dict, role: str) -> dict:
             if turn["role"] != "user":
                 if turn.get("has_answer"):
                     assistant_evidence += 1
+                continue
+            if not turn["content"].strip():
+                # A user turn with no text (5 in the scored 210): there is
+                # nothing to store, and a writer refuses an empty row.
+                if turn.get("has_answer"):
+                    raise SourceError(f"{qid}: an empty user turn is "
+                                      "flagged as evidence")
+                empty += 1
                 continue
             text, was_cut = cut(turn["content"])
             ev = {"event_id": event_id(qid, j, i), "turn_index": i,
@@ -162,6 +172,7 @@ def convert_question(q: dict, role: str) -> dict:
         "evidence_writers": sorted({writer_of(j)
                                     for j in evidence_sessions}),
         "assistant_evidence_turns": assistant_evidence,
+        "empty_user_turns": empty,
         "sessions": sessions,
     }
 

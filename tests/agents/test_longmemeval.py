@@ -163,3 +163,21 @@ def test_load_derived_reads_unicode_line_separators(tmp_path, data):
     assert len(recs) == 280
     assert "a b\u0085c\x1cd" in recs[0]["sessions"][0]["events"][0][
         "utterance"]
+
+
+def test_an_empty_user_turn_stores_nothing(data):
+    """LongMemEval holds user turns with no text (5 in the scored 210);
+    a writer refuses an empty row, so the converter stores none and
+    records how many it skipped. An empty turn flagged as evidence is
+    refused (none in the data)."""
+    q = copy.deepcopy(data[0])
+    q["haystack_sessions"][0][0]["content"] = "  \n"
+    rec = lme.convert_question(q, "scored")
+    assert all(e["utterance"].strip() for s in rec["sessions"]
+               for e in s["events"])
+    assert rec["empty_user_turns"] == 1
+    assert len(rec["sessions"][0]["events"]) == 1  # turns 0, 2: one left
+    assert lme.convert_question(data[0], "scored")["empty_user_turns"] == 0
+    q["haystack_sessions"][0][0]["has_answer"] = True
+    with pytest.raises(lme.SourceError):
+        lme.convert_question(q, "scored")
