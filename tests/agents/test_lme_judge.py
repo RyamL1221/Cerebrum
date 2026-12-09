@@ -217,3 +217,61 @@ def test_fc12_fails_on_another_primary_snapshot(tmp_path):
                      client_factory=lambda: client, poll_seconds=0)
     assert not report["pass"] and not report["primary"]["pass"]
     assert report["gpt54"]["pass"] and report["claude"]["pass"]
+
+
+class _Flaky(_ClaudeClient):
+    """A download that breaks once, as a stream whose client was
+    collected does; a batch collected by id is never created again."""
+
+    def __init__(self):
+        super().__init__()
+        self.downloads = self.creates = 0
+        batches = self.messages.batches
+        results, create = batches.results, batches.create
+        outer = self
+
+        def flaky(bid):
+            outer.downloads += 1
+            if outer.downloads == 1:
+                raise OSError("Bad file descriptor")
+            return results(bid)
+
+        def counted(requests):
+            outer.creates += 1
+            return create(requests)
+
+        batches.results, batches.create = flaky, counted
+
+
+def test_a_broken_download_is_retried_and_a_batch_collected_by_id(
+        tmp_path):
+    items = lj.items_of([_cell([("q1", "a"), ("q2", "b")])], _records())
+    client = _Flaky()
+    client.sent = [{"custom_id": k[:64], "params": {}} for k in items]
+    done = lj.judge_claude(items, tmp_path / "c.jsonl",
+                           client_factory=lambda: client, poll_seconds=0,
+                           batch_id="msgbatch_x")
+    assert len(done) == 2 and client.creates == 0
+    assert client.downloads == 2
+
+
+def test_fc12_collects_a_given_batch_and_reuses_saved_labels(tmp_path):
+    items = lj.items_of([_cell([("q1", "a"), ("q2", "b")])], _records())
+    calls = []
+
+    def chat(*a, **k):
+        calls.append(1)
+        return _chat(lj.PRIMARY_SNAPSHOT)(*a, **k)
+
+    lj.fc12(items, tmp_path, "u", chat=chat,
+            client_factory=lambda: _ClaudeClient(), poll_seconds=0)
+    assert len(calls) == 4
+    client = _ClaudeClient()
+    client.sent = [{"custom_id": k[:64], "params": {}} for k in items]
+    (tmp_path / "fc12_claude.jsonl").unlink(missing_ok=True)
+    creates = []
+    client.messages.batches.create = lambda **k: creates.append(k)
+    report = lj.fc12(items, tmp_path, "u", chat=chat,
+                     client_factory=lambda: client, poll_seconds=0,
+                     claude_batch="msgbatch_x")
+    assert report["pass"] and len(calls) == 4 and not creates
