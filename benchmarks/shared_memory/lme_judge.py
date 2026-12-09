@@ -198,9 +198,14 @@ def judge_kernel(judge: str, items: Dict[str, dict], out: Path,
     return done
 
 
+# A batch's results download is tried this many times.
+DOWNLOADS = 3
+
+
 def judge_claude(items: Dict[str, dict], out: Path,
                  client_factory: Optional[Callable] = None,
-                 poll_seconds: float = 60.0) -> Dict[str, dict]:
+                 poll_seconds: float = 60.0,
+                 batch_id: Optional[str] = None) -> Dict[str, dict]:
     """Label the items not yet labelled in ``out`` in one Message Batch
     on Claude Sonnet 5.5, their prompt as the one user message."""
     from benchmarks.shared_memory.judge import (
@@ -215,19 +220,48 @@ def judge_claude(items: Dict[str, dict], out: Path,
     if not todo:
         return done
     max_tokens = JUDGES["claude"]["max_tokens"]
-    batch = factory().messages.batches.create(requests=[
-        {"custom_id": key[:64], "params": {
-            "model": CLAUDE_MODEL, "max_tokens": max_tokens,
-            "thinking": CLAUDE_THINKING,
-            "messages": [{"role": "user", "content": item["prompt"]}]}}
-        for key, item in todo.items()])
-    logger.info("claude judge: batch %s, %d requests", batch.id, len(todo))
+    if batch_id is None:
+        batch = factory().messages.batches.create(requests=[
+            {"custom_id": key[:64], "params": {
+                "model": CLAUDE_MODEL, "max_tokens": max_tokens,
+                "thinking": CLAUDE_THINKING,
+                "messages": [{"role": "user",
+                              "content": item["prompt"]}]}}
+            for key, item in todo.items()])
+        logger.info("claude judge: batch %s, %d requests", batch.id,
+                    len(todo))
+    else:  # a batch already submitted for these items: no new spend
+        batch = factory().messages.batches.retrieve(batch_id)
+        logger.info("claude judge: collecting batch %s", batch_id)
     while batch.processing_status != "ended":
         time.sleep(poll_seconds)
         batch = factory().messages.batches.retrieve(batch.id)
     by_custom = {k[:64]: k for k in todo}
+    for attempt in range(1, DOWNLOADS + 1):
+        # The client is held while its results stream: collected
+        # mid-download, it closes the stream's connection (judge.py).
+        client = factory()
+        try:
+            rows = _claude_rows(client, batch, todo, by_custom)
+            break
+        except Exception as error:
+            if attempt == DOWNLOADS:
+                raise
+            logger.warning("claude judge: downloading batch %s failed "
+                           "(%s); again", batch.id, error)
+            time.sleep(poll_seconds)
+    with open(out, "a") as f:
+        for row in rows.values():
+            f.write(json.dumps(row, sort_keys=True) + "\n")
+            if row["label"] is not None:
+                done[row["key"]] = row
+    return done
+
+
+def _claude_rows(client: Any, batch: Any, todo: Dict[str, dict],
+                 by_custom: Dict[str, str]) -> Dict[str, dict]:
     rows = {}
-    for result in factory().messages.batches.results(batch.id):
+    for result in client.messages.batches.results(batch.id):
         key = by_custom.get(result.custom_id)
         if key is None:
             continue
@@ -247,12 +281,7 @@ def judge_claude(items: Dict[str, dict], out: Path,
         else:
             row["error"] = result.result.type
         rows[key] = row
-    with open(out, "a") as f:
-        for row in rows.values():
-            f.write(json.dumps(row, sort_keys=True) + "\n")
-            if row["label"] is not None:
-                done[row["key"]] = row
-    return done
+    return rows
 
 
 def labels(body: dict, done: Dict[str, dict]) -> Dict[int, Optional[bool]]:
@@ -274,7 +303,8 @@ FC12_ITEMS = 2
 def fc12(items: Dict[str, dict], out_dir: Path, kernel_url: str,
          chat: Optional[Callable] = None,
          client_factory: Optional[Callable] = None,
-         poll_seconds: float = 30.0) -> dict:
+         poll_seconds: float = 30.0,
+         claude_batch: Optional[str] = None) -> dict:
     """FC12's live part: one call per judge on ``FC12_ITEMS`` answers
     (the first distinct items); each reply must parse, and the primary's
     must come from ``PRIMARY_SNAPSHOT``. The labels are discarded (kept
@@ -288,7 +318,8 @@ def fc12(items: Dict[str, dict], out_dir: Path, kernel_url: str,
             done = judge_kernel(judge, chosen, path, kernel_url, chat=chat)
         else:
             done = judge_claude(chosen, path, client_factory=client_factory,
-                                poll_seconds=poll_seconds)
+                                poll_seconds=poll_seconds,
+                                batch_id=claude_batch)
         rows = [done[k] for k in chosen if k in done]
         models = sorted({str(r.get("served_model")) for r in rows})
         ok = len(rows) == len(chosen)
@@ -313,6 +344,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                     help="results_*.json files")
     ap.add_argument("--out", type=Path, help="labels JSONL")
     ap.add_argument("--kernel-url", default="http://localhost:8000")
+    ap.add_argument("--claude-batch", default=None,
+                    help="collect this submitted batch (no new spend)")
     args = ap.parse_args(argv)
     _head, recs = lme.load_derived()
     records = {r["question_id"]: r for r in recs}
@@ -337,7 +370,8 @@ def main(argv: Optional[List[str]] = None) -> int:
               "approval for this window (JUDGE_SPEND_APPROVED=1)")
         raise SystemExit(3)
     if args.command == "fc12":
-        report = fc12(items, args.out, args.kernel_url)
+        report = fc12(items, args.out, args.kernel_url,
+                      claude_batch=args.claude_batch)
         (args.out / "fc12.json").write_text(
             json.dumps(report, indent=1, sort_keys=True) + "\n")
         print(json.dumps(report, sort_keys=True))
@@ -345,7 +379,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     if JUDGES[args.judge]["kind"] == "kernel":
         done = judge_kernel(args.judge, items, args.out, args.kernel_url)
     else:
-        done = judge_claude(items, args.out)
+        done = judge_claude(items, args.out, batch_id=args.claude_batch)
     missing = [k for k in items if k not in done]
     print(f"{len(done)} labelled, {len(missing)} without a label")
     return 1 if missing else 0
