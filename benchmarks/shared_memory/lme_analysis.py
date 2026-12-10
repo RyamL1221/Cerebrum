@@ -10,11 +10,18 @@ functional check").
   evidence reached the block, the threshold (STOP if g < 0.25 or
   f < 0.5) and the power recomputed with the gap s x g;
 - ``functional_check``: FC1 to FC11 and FC13, judge-free (FC12 is the
-  judge route's, ``lme_judge``).
+  judge route's, ``lme_judge``);
+- ``merge_cells``: a cell's two results files as one (the extension's
+  30 with the scored 210, "Extension (R3)"), refused unless both come
+  from the same frozen run; ``read_labels``: one judge's labels from
+  several files; ``agreement``: two judges over the distinct answers.
 
     python -m benchmarks.shared_memory.lme_analysis calibration ...
     python -m benchmarks.shared_memory.lme_analysis fc ...
-    python -m benchmarks.shared_memory.lme_analysis rule ...
+    python -m benchmarks.shared_memory.lme_analysis rule \
+        --cells A.json B.json ... --labels L1.jsonl L2.jsonl
+    python -m benchmarks.shared_memory.lme_analysis agreement \
+        --labels PRIMARY.jsonl ... --other OTHER.jsonl ...
 """
 import argparse
 import json
@@ -134,11 +141,49 @@ def kappa(a: List[bool], b: List[bool]) -> Optional[float]:
 
 # -- cells --------------------------------------------------------------------
 
+# A cell's files merge (the extension's 30 with the scored 210, R3) only
+# when these agree: the same frozen code, data, schedule, settings,
+# decoding and local models.
+SAME_RUN = ("commits", "derived_sha256", "schedule", "settings",
+            "decoding", "local_models")
+
+
+def merge_cells(first: dict, second: dict) -> dict:
+    """One cell from two of its results files: the results in trial
+    order, refused when the files differ in ``SAME_RUN`` or share a
+    trial; complete only if both are."""
+    for key in SAME_RUN:
+        if first.get(key) != second.get(key):
+            raise ValueError(f"{first['cell']}_h{first['h']}: the files "
+                             f"differ in {key}")
+    shared = ({r["trial"] for r in first["results"]}
+              & {r["trial"] for r in second["results"]})
+    if shared:
+        raise ValueError(f"{first['cell']}_h{first['h']}: trials in both "
+                         f"files: {sorted(shared)}")
+    part = lambda b: {"role": b.get("role"), "run_id": b.get("run_id"),
+                      "n": len(b["results"])}
+    body = dict(first)
+    body["parts"] = first.get("parts") or [part(first)]
+    body["parts"] = body["parts"] + [part(second)]
+    body["results"] = sorted(first["results"] + second["results"],
+                             key=lambda r: r["trial"])
+    body["failed_trials"] = (list(first.get("failed_trials") or [])
+                             + list(second.get("failed_trials") or []))
+    body["complete"] = bool(first.get("complete")
+                            and second.get("complete"))
+    body["wall_seconds"] = ((first.get("wall_seconds") or 0)
+                            + (second.get("wall_seconds") or 0))
+    return body
+
+
 def load_cells(paths: List[Path]) -> Dict[str, dict]:
-    out = {}
+    """The cells of ``paths``; two files of one cell are merged."""
+    out: Dict[str, dict] = {}
     for p in paths:
         body = lme_judge.load_cell(p)
-        out[f"{body['cell']}_h{body['h']}"] = body
+        name = f"{body['cell']}_h{body['h']}"
+        out[name] = merge_cells(out[name], body) if name in out else body
     return out
 
 
@@ -517,24 +562,59 @@ def _h2_predictions(cells: Dict[str, dict], trials: List[dict]
 
 # -- the CLI ------------------------------------------------------------------
 
-def _labels(path: Path, cells: Dict[str, dict]) -> Dict[str, Dict[int, Any]]:
-    done = lme_judge._done(path)
+def read_labels(paths: List[Path]) -> Dict[str, dict]:
+    """One judge's labels from several files (the 210's window and the
+    extension's); a key labelled differently in two files is refused."""
+    done: Dict[str, dict] = {}
+    for path in paths:
+        for key, row in lme_judge._done(path).items():
+            if key in done and done[key]["label"] != row["label"]:
+                raise ValueError(f"{key} is labelled both ways")
+            done[key] = row
+    return done
+
+
+def _labels(paths: List[Path], cells: Dict[str, dict]
+            ) -> Dict[str, Dict[int, Any]]:
+    done = read_labels(paths)
     return {name: lme_judge.labels(body, done)
             for name, body in cells.items()}
+
+
+def agreement(primary: Dict[str, dict], other: Dict[str, dict]) -> dict:
+    """Two judges over the distinct answers both labelled."""
+    keys = sorted(k for k in primary if k in other)
+    a = [bool(primary[k]["label"]) for k in keys]
+    b = [bool(other[k]["label"]) for k in keys]
+    return {"n": len(keys),
+            "equal": sum(x == y for x, y in zip(a, b)) / len(keys)
+            if keys else None,
+            "kappa": kappa(a, b) if keys else None}
 
 
 def main(argv: Optional[List[str]] = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("command", choices=("calibration", "fc", "rule",
-                                        "power", "s"))
+                                        "power", "s", "agreement"))
     ap.add_argument("--cells", nargs="*", type=Path, default=[])
-    ap.add_argument("--labels", type=Path)
+    ap.add_argument("--labels", nargs="+", type=Path,
+                    help="the judge's label files (merged)")
+    ap.add_argument("--other", nargs="+", type=Path,
+                    help="agreement: the other judge's label files")
     ap.add_argument("--out", type=Path)
     args = ap.parse_args(argv)
     schedule = json.loads(lme_schedule.PATH.read_text())
     if args.command == "s":
         k, n = s_share(schedule)
         print(json.dumps({"s": k / n, "k": k, "n": n}))
+        return 0
+    if args.command == "agreement":
+        result = agreement(read_labels(args.labels),
+                           read_labels(args.other))
+        text = json.dumps(result, indent=1, sort_keys=True)
+        if args.out:
+            args.out.write_text(text + "\n")
+        print(text)
         return 0
     cells = load_cells(args.cells)
     if args.command == "fc":
