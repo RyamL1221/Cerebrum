@@ -145,13 +145,21 @@ def kappa(a: List[bool], b: List[bool]) -> Optional[float]:
 # when these agree: the same frozen code, data, schedule, settings,
 # decoding and local models.
 SAME_RUN = ("commits", "derived_sha256", "schedule", "settings",
-            "decoding", "local_models")
+            "decoding", "local_models", "num_ctx", "assistant_llms",
+            "kernel_sessions")
+# Only a scored file and an extension file merge (R3).
+MERGEABLE = {"scored", "extension"}
 
 
 def merge_cells(first: dict, second: dict) -> dict:
     """One cell from two of its results files: the results in trial
     order, refused when the files differ in ``SAME_RUN`` or share a
     trial; complete only if both are."""
+    roles = [p.get("role") for p in first.get("parts") or [first]]
+    roles.append(second.get("role"))
+    if not set(roles) <= MERGEABLE:
+        raise ValueError(f"{first['cell']}_h{first['h']}: only scored and "
+                         f"extension files merge, not {roles}")
     for key in SAME_RUN:
         if first.get(key) != second.get(key):
             raise ValueError(f"{first['cell']}_h{first['h']}: the files "
@@ -166,8 +174,11 @@ def merge_cells(first: dict, second: dict) -> dict:
     body = dict(first)
     body["parts"] = first.get("parts") or [part(first)]
     body["parts"] = body["parts"] + [part(second)]
+    body["role"] = "+".join(p["role"] for p in body["parts"])
     body["results"] = sorted(first["results"] + second["results"],
                              key=lambda r: r["trial"])
+    body["trials"] = sorted(list(first.get("trials") or [])
+                            + list(second.get("trials") or []))
     body["failed_trials"] = (list(first.get("failed_trials") or [])
                              + list(second.get("failed_trials") or []))
     body["complete"] = bool(first.get("complete")
@@ -567,6 +578,8 @@ def read_labels(paths: List[Path]) -> Dict[str, dict]:
     extension's); a key labelled differently in two files is refused."""
     done: Dict[str, dict] = {}
     for path in paths:
+        if not Path(path).exists():  # else a window's trials drop out
+            raise FileNotFoundError(f"no labels at {path}")
         for key, row in lme_judge._done(path).items():
             if key in done and done[key]["label"] != row["label"]:
                 raise ValueError(f"{key} is labelled both ways")
