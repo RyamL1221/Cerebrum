@@ -132,3 +132,87 @@ def test_the_calibration_goes_on_or_stops():
 def test_s_is_the_committed_schedules():
     schedule = json.loads(lme_schedule.PATH.read_text())
     assert la.s_share(schedule) == (33, 210)
+
+
+# -- the 240: the extension's cells merged with the scored ones (R3) ----------
+
+def _file(tmp_path, name, trials, **over):
+    body = _cell("kernel", 0, {t: t % 2 == 0 for t in trials})
+    body.update({"role": "scored", "run_id": name, "wall_seconds": 10.0,
+                 "commits": {"harness": "h", "kernel": "k"},
+                 "derived_sha256": "dd", "settings": {"k": 10},
+                 "decoding": {"temperature": 0.0}, "schedule": {"s": 1},
+                 "local_models": {"digest": "q"}})
+    body.update(over)
+    path = tmp_path / f"{name}.json"
+    path.write_text(json.dumps(body))
+    return path
+
+
+def test_a_cells_two_files_are_merged(tmp_path):
+    a = _file(tmp_path, "a", range(3))
+    b = _file(tmp_path, "b", (250, 251), role="extension")
+    cells = la.load_cells([a, b])
+    body = cells["kernel_h0"]
+    assert [r["trial"] for r in body["results"]] == [0, 1, 2, 250, 251]
+    assert la.complete(body) and body["wall_seconds"] == 20.0
+    assert [p["role"] for p in body["parts"]] == ["scored", "extension"]
+
+
+@pytest.mark.parametrize("over", [
+    {"commits": {"harness": "h2", "kernel": "k"}},
+    {"derived_sha256": "other"}, {"settings": {"k": 5}},
+    {"decoding": {"temperature": 1.0}}, {"schedule": {"s": 2}},
+    {"local_models": {"digest": "other"}}])
+def test_files_from_different_runs_are_not_merged(tmp_path, over):
+    a = _file(tmp_path, "a", range(3))
+    b = _file(tmp_path, "b", (250,), **over)
+    with pytest.raises(ValueError):
+        la.load_cells([a, b])
+
+
+def test_a_trial_in_two_files_is_refused(tmp_path):
+    a = _file(tmp_path, "a", range(3))
+    b = _file(tmp_path, "b", (2, 250))
+    with pytest.raises(ValueError):
+        la.load_cells([a, b])
+
+
+def test_an_incomplete_part_leaves_the_cell_incomplete(tmp_path):
+    a = _file(tmp_path, "a", range(3))
+    b = _file(tmp_path, "b", (250,), failed_trials=[250])
+    assert not la.complete(la.load_cells([a, b])["kernel_h0"])
+
+
+def _labels_file(path, rows):
+    path.write_text("".join(json.dumps(
+        {"key": k, "label": v, "judge": "primary"}) + "\n"
+        for k, v in rows.items()))
+    return path
+
+
+def test_labels_are_read_from_several_files(tmp_path):
+    from benchmarks.shared_memory import lme_judge
+    a = _file(tmp_path, "a", range(2))
+    b = _file(tmp_path, "b", (250,), role="extension")
+    cells = la.load_cells([a, b])
+    key = lambda t: lme_judge.item_key(f"q{t}", "yes" if t % 2 == 0
+                                       else "no")
+    p1 = _labels_file(tmp_path / "l1.jsonl", {key(0): True, key(1): False})
+    p2 = _labels_file(tmp_path / "l2.jsonl", {key(250): True})
+    labels = la._labels([p1, p2], cells)
+    assert labels["kernel_h0"] == {0: True, 1: False, 250: True}
+    p3 = _labels_file(tmp_path / "l3.jsonl", {key(0): False})
+    with pytest.raises(ValueError):
+        la._labels([p1, p3], cells)
+
+
+def test_agreement_is_pooled_over_the_distinct_answers():
+    primary = {"a": {"label": True}, "b": {"label": False},
+               "c": {"label": True}, "d": {"label": False}}
+    other = {"a": {"label": True}, "b": {"label": True},
+             "c": {"label": True}, "d": {"label": False},
+             "e": {"label": True}}
+    out = la.agreement(primary, other)
+    assert out["n"] == 4 and out["equal"] == 0.75
+    assert out["kappa"] == pytest.approx(0.5)
