@@ -142,7 +142,10 @@ def _file(tmp_path, name, trials, **over):
                  "commits": {"harness": "h", "kernel": "k"},
                  "derived_sha256": "dd", "settings": {"k": 10},
                  "decoding": {"temperature": 0.0}, "schedule": {"s": 1},
-                 "local_models": {"digest": "q"}})
+                 "local_models": {"digest": "q"}, "num_ctx": 16384,
+                 "assistant_llms": [{"name": "qwen"}],
+                 "kernel_sessions": True,
+                 "trials": list(trials)})
     body.update(over)
     path = tmp_path / f"{name}.json"
     path.write_text(json.dumps(body))
@@ -157,13 +160,17 @@ def test_a_cells_two_files_are_merged(tmp_path):
     assert [r["trial"] for r in body["results"]] == [0, 1, 2, 250, 251]
     assert la.complete(body) and body["wall_seconds"] == 20.0
     assert [p["role"] for p in body["parts"]] == ["scored", "extension"]
+    assert body["role"] == "scored+extension"
+    assert body["trials"] == [0, 1, 2, 250, 251]
 
 
 @pytest.mark.parametrize("over", [
     {"commits": {"harness": "h2", "kernel": "k"}},
     {"derived_sha256": "other"}, {"settings": {"k": 5}},
     {"decoding": {"temperature": 1.0}}, {"schedule": {"s": 2}},
-    {"local_models": {"digest": "other"}}])
+    {"local_models": {"digest": "other"}}, {"num_ctx": 2048},
+    {"assistant_llms": [{"name": "other"}]}, {"kernel_sessions": False},
+    {"role": "calibration"}])
 def test_files_from_different_runs_are_not_merged(tmp_path, over):
     a = _file(tmp_path, "a", range(3))
     b = _file(tmp_path, "b", (250,), **over)
@@ -216,3 +223,11 @@ def test_agreement_is_pooled_over_the_distinct_answers():
     out = la.agreement(primary, other)
     assert out["n"] == 4 and out["equal"] == 0.75
     assert out["kappa"] == pytest.approx(0.5)
+
+
+def test_a_missing_label_file_is_refused(tmp_path):
+    """A judge's labels absent from one window would drop that window's
+    trials from the rule without a word (the review's finding)."""
+    p1 = _labels_file(tmp_path / "l1.jsonl", {"k": True})
+    with pytest.raises(FileNotFoundError):
+        la.read_labels([p1, tmp_path / "absent.jsonl"])
