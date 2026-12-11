@@ -291,3 +291,10 @@ def test_sensitivitys_clause_is_the_rules(wins, losses):
         "clauses"]["b"]
     assert out["without"] == out["as_judged"] == out["all_correct"] \
         == out["all_incorrect"]
+
+
+def test_the_command_line_has_no_power_command():
+    """`power` was offered and fell through to the rule (the review,
+    2026-12-11): the power is the function `power`, not a command."""
+    with pytest.raises(SystemExit):
+        la.main(["power"])

@@ -137,7 +137,7 @@ def test_a_failed_call_leaves_the_item_unlabelled(tmp_path):
 
 
 def test_judging_needs_the_users_approval(monkeypatch, tmp_path):
-    """Standing rule 7: no paid judge call without the user's yes for
+    """Standing rule 7 (DEV_STATUS rule 8): no paid judge call without the user's yes for
     the window (JUDGE_SPEND_APPROVED=1); ``cost`` makes no call."""
     monkeypatch.delenv("JUDGE_SPEND_APPROVED", raising=False)
     monkeypatch.setattr(lj, "judge_kernel", lambda *a, **k: pytest.fail(

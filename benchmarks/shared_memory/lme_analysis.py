@@ -657,9 +657,8 @@ def sensitivity(labels: Dict[str, Dict[int, Any]], lid_closed: List[int],
 
 def main(argv: Optional[List[str]] = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("command", choices=("calibration", "fc", "rule",
-                                        "power", "s", "agreement",
-                                        "sensitivity"))
+    ap.add_argument("command", choices=("calibration", "fc", "rule", "s",
+                                        "agreement", "sensitivity"))
     ap.add_argument("--cells", nargs="*", type=Path, default=[])
     ap.add_argument("--labels", nargs="+", type=Path,
                     help="the judge's label files (merged)")
