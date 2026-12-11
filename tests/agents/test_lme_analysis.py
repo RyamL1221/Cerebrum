@@ -231,3 +231,63 @@ def test_a_missing_label_file_is_refused(tmp_path):
     p1 = _labels_file(tmp_path / "l1.jsonl", {"k": True})
     with pytest.raises(FileNotFoundError):
         la.read_labels([p1, tmp_path / "absent.jsonl"])
+
+
+# -- the sensitivity analysis beside the rule at 240 --------------------------
+# (AIOS docs/EXTERNAL_BENCHMARK.md, "The extension's cells": defined
+# before any label of an extension answer.)
+
+def test_sensitivity_drops_the_lid_closed_questions_and_bounds_them():
+    cells, labels = _world(n=240, wins=14, losses=2)   # b 14, c 2 at H = 2
+    k2, r2 = labels["kernel_h2"], labels["replicated_h2"]
+    # trials 0..13: kernel only; 14, 15: replicated only; the rest: both
+    # wrong.  The lid-closed set holds a kernel win (0), a replicated win
+    # (14) and a concordant question (100).
+    out = la.sensitivity(labels, lid_closed=[0, 14, 100],
+                         same_prompt=[("kernel_h0", "replicated_h0", 3),
+                                      ("kernel_h2", "replicated_h2", 0)])
+    assert out["lid_closed"] == [0, 14, 100]
+    judged = out["as_judged"]
+    assert (judged["n"], judged["b"], judged["c"]) == (240, 14, 2)
+    assert judged["clause_b"] is True              # 12 net of 240 = 0.05
+    without = out["without"]
+    assert (without["n"], without["b"], without["c"]) == (237, 13, 1)
+    assert without["clause_b"] is True             # 12 of 237 > 0.05
+    worst = out["all_correct"]    # the three replicated answers correct
+    # trial 0: kernel right, now concordant (b - 1); 14 unchanged;
+    # 100: kernel wrong, replicated right (c + 1).
+    assert (worst["n"], worst["b"], worst["c"]) == (240, 13, 3)
+    assert worst["clause_b"] is False              # 10 net of 240
+    best = out["all_incorrect"]   # the three replicated answers wrong
+    # trial 0 unchanged; 14: replicated no longer right (c - 1); 100 same.
+    assert (best["n"], best["b"], best["c"]) == (240, 14, 1)
+    assert best["clause_b"] is True
+    pairs = out["same_prompt_pairs"]
+    assert pairs == [
+        {"first": "kernel_h0", "second": "replicated_h0", "trial": 3,
+         "labels": [labels["kernel_h0"][3], labels["replicated_h0"][3]],
+         "split": labels["kernel_h0"][3] != labels["replicated_h0"][3]},
+        {"first": "kernel_h2", "second": "replicated_h2", "trial": 0,
+         "labels": [True, False], "split": True}]
+    # the labels handed in are not changed
+    assert (k2[0], r2[0], r2[14], r2[100]) == (True, False, True, False)
+
+
+def test_sensitivity_refuses_an_unlabelled_or_unknown_question():
+    cells, labels = _world(n=240)
+    with pytest.raises(ValueError):
+        la.sensitivity(labels, lid_closed=[999], same_prompt=[])
+    labels["replicated_h2"][5] = None
+    with pytest.raises(ValueError):
+        la.sensitivity(labels, lid_closed=[5], same_prompt=[])
+
+
+@pytest.mark.parametrize("wins, losses", [(14, 2), (11, 0), (9, 2),
+                                          (12, 0), (20, 8), (3, 5)])
+def test_sensitivitys_clause_is_the_rules(wins, losses):
+    cells, labels = _world(n=240, wins=wins, losses=losses)
+    out = la.sensitivity(labels, lid_closed=[], same_prompt=[])
+    assert out["as_judged"]["clause_b"] == la.rule(cells, labels)[
+        "clauses"]["b"]
+    assert out["without"] == out["as_judged"] == out["all_correct"] \
+        == out["all_incorrect"]
