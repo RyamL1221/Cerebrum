@@ -11,6 +11,9 @@ functional check").
   f < 0.5) and the power recomputed with the gap s x g;
 - ``functional_check``: FC1 to FC11 and FC13, judge-free (FC12 is the
   judge route's, ``lme_judge``);
+- ``sensitivity``: beside the rule at 240, the H = 2 difference without
+  the lid-closed questions and with their replicated answers counted
+  all correct and all incorrect ("The extension's cells");
 - ``merge_cells``: a cell's two results files as one (the extension's
   30 with the scored 210, "Extension (R3)"), refused unless both come
   from the same frozen run; ``read_labels``: one judge's labels from
@@ -22,6 +25,9 @@ functional check").
         --cells A.json B.json ... --labels L1.jsonl L2.jsonl
     python -m benchmarks.shared_memory.lme_analysis agreement \
         --labels PRIMARY.jsonl ... --other OTHER.jsonl ...
+    python -m benchmarks.shared_memory.lme_analysis sensitivity \
+        --cells A.json B.json ... --labels L1.jsonl L2.jsonl \
+        --trials 262,263 --pairs kernel_h0:replicated_h0:257
 """
 import argparse
 import json
@@ -605,15 +611,65 @@ def agreement(primary: Dict[str, dict], other: Dict[str, dict]) -> dict:
             "kappa": kappa(a, b) if keys else None}
 
 
+def sensitivity(labels: Dict[str, Dict[int, Any]], lid_closed: List[int],
+                same_prompt: List[Tuple[str, str, int]]) -> dict:
+    """Beside the rule at 240, never in it (AIOS
+    docs/EXTERNAL_BENCHMARK.md, "The extension's cells"; defined before
+    any label of an extension answer). ``lid_closed``: the questions
+    whose replicated answer at H = 2 exists only from a generation made
+    with the lid closed. The H = 2 paired difference kernel - replicated
+    as judged, without those questions, and with those replicated
+    answers all counted correct and all counted incorrect, each with
+    whether the rule's (b) would hold on it; and the two labels of each
+    same-prompt pair of ``same_prompt`` (first cell, second cell,
+    trial)."""
+    k2, r2 = labels["kernel_h2"], labels["replicated_h2"]
+    closed = sorted(lid_closed)
+    for t in closed:
+        if k2.get(t) is None or r2.get(t) is None:
+            raise ValueError(f"trial {t} is not labelled in both H = 2 "
+                             "cells")
+
+    def stats(first: dict, second: dict) -> dict:
+        p = paired(first, second)
+        p["clause_b"] = p["mean"] >= MIN_DIFF and p["lo"] > 0
+        return p
+
+    drop = set(closed)
+    out: Dict[str, Any] = {
+        "lid_closed": closed,
+        "as_judged": stats(k2, r2),
+        "without": stats({t: v for t, v in k2.items() if t not in drop},
+                         {t: v for t, v in r2.items() if t not in drop}),
+        "all_correct": stats(k2, {**r2, **{t: True for t in closed}}),
+        "all_incorrect": stats(k2, {**r2, **{t: False for t in closed}}),
+        "same_prompt_pairs": []}
+    for first, second, t in same_prompt:
+        a, b = labels[first].get(t), labels[second].get(t)
+        if a is None or b is None:
+            raise ValueError(f"trial {t} is not labelled in {first} and "
+                             f"{second}")
+        out["same_prompt_pairs"].append({
+            "first": first, "second": second, "trial": t,
+            "labels": [a, b], "split": a != b})
+    return out
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("command", choices=("calibration", "fc", "rule",
-                                        "power", "s", "agreement"))
+                                        "power", "s", "agreement",
+                                        "sensitivity"))
     ap.add_argument("--cells", nargs="*", type=Path, default=[])
     ap.add_argument("--labels", nargs="+", type=Path,
                     help="the judge's label files (merged)")
     ap.add_argument("--other", nargs="+", type=Path,
                     help="agreement: the other judge's label files")
+    ap.add_argument("--trials", default="",
+                    help="sensitivity: the lid-closed trials, 262,263,...")
+    ap.add_argument("--pairs", default="",
+                    help="sensitivity: same-prompt pairs, "
+                         "kernel_h0:replicated_h0:257,...")
     ap.add_argument("--out", type=Path)
     args = ap.parse_args(argv)
     schedule = json.loads(lme_schedule.PATH.read_text())
@@ -630,6 +686,17 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(text)
         return 0
     cells = load_cells(args.cells)
+    if args.command == "sensitivity":
+        pairs = [(a, b, int(t)) for a, b, t in (
+            x.split(":") for x in args.pairs.split(",") if x)]
+        result = sensitivity(
+            _labels(args.labels, cells),
+            [int(t) for t in args.trials.split(",") if t], pairs)
+        text = json.dumps(result, indent=1, sort_keys=True)
+        if args.out:
+            args.out.write_text(text + "\n")
+        print(text)
+        return 0
     if args.command == "fc":
         _h, recs = lme.load_derived()
         result = functional_check(cells, {r["question_id"]: r
