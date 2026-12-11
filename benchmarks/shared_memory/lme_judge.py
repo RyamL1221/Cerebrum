@@ -363,7 +363,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 0
     if args.out is None:
         ap.error(f"{args.command} needs --out")
-    # Standing rule 7: every judge here is paid; the user approves each
+    # Standing rule 7 (DEV_STATUS rule 8): every judge here is paid; the user approves each
     # window (the driver sets this only with that yes).
     if os.environ.get("JUDGE_SPEND_APPROVED") != "1":
         print("judging spends on a paid API: it needs the user's "
