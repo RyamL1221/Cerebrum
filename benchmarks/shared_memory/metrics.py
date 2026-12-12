@@ -186,6 +186,28 @@ def block_text(probe: Optional[dict]) -> Optional[str]:
     return ((probe or {}).get("diagnostics") or {}).get("block_text")
 
 
+# How a trial fails when its extractor's reply could not be used: v1's
+# empty write, Mem0's swallowed parse error (``mem0_errors.SWALLOWED``),
+# a Graphiti reply that is no JSON, or not its model's, after its
+# retries, and an A-MEM analysis that is JSON but no object.
+_EXTRACTOR_FAULTS = re.compile(
+    r"backend_extraction_failed: stored no rows"
+    r"|Error parsing extraction response"
+    r"|JSONDecodeError|Expecting value|Expecting property name"
+    r"|Expecting ',' delimiter|Expecting ':' delimiter|Extra data"
+    r"|Unterminated string|Invalid control character|Invalid .?escape"
+    r"|empty reply|validation errors? for"
+    r"|object has no attribute 'get'")
+
+
+def extractor_fault(trial: dict) -> bool:
+    """Whether a failed trial failed on its extractor's reply (AIOS
+    Subtask 20c, docs/FULL_GRID.md, "Decided", 3), not on a call that
+    never got one, the store, or the harness."""
+    return bool(trial.get("failed")) and bool(
+        _EXTRACTOR_FAULTS.search(trial.get("error_message") or ""))
+
+
 def _names(value: str, text: str) -> bool:
     """Whether lowercased ``text`` names ``value``: at least 60% of its
     words over three characters are in it (a value with none is matched

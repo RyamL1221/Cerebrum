@@ -314,54 +314,137 @@ def test_the_model_that_answered_is_recorded(monkeypatch):
     assert TokenUsage(**out).served_models == ["gpt-5.4-nano-2026-03-17"]
 
 
-def test_azures_snapshot_reaches_the_record_through_litellm():
-    """LiteLLM's real Azure route against a local server that answers as
-    Azure does, the deployment ``gpt-5.4-nano`` served by a snapshot:
-    the name recorded is the snapshot's, the price key the deployment's.
-    The test reads a cell only when exactly one model served it."""
+OLD = "2024-02-15-preview"  # the deployment's (AIOS GRAPHITI_BACKEND.md)
+
+
+@pytest.fixture
+def azure(monkeypatch):
+    """A local server that answers as Azure does, its requests listed;
+    the environment as the project's, at its API version."""
     import threading
     from http.server import BaseHTTPRequestHandler, HTTPServer
 
-    litellm = pytest.importorskip("litellm")
-    paths = []
+    seen = []
 
     class Azure(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
 
         def do_POST(self):  # noqa: N802
-            self.rfile.read(int(self.headers["Content-Length"]))
-            paths.append(self.path)
-            body = json.dumps({
+            body = json.loads(self.rfile.read(
+                int(self.headers["Content-Length"])))
+            seen.append({"path": self.path, **body})
+            message = {"role": "assistant", "content": "{}"}
+            if body.get("tools"):
+                message = {"role": "assistant", "content": None,
+                           "tool_calls": [{
+                               "id": "t", "type": "function", "function": {
+                                   "name": body["tools"][0]["function"][
+                                       "name"], "arguments": "{}"}}]}
+            reply = json.dumps({
                 "id": "c", "object": "chat.completion", "created": 1,
                 "model": "gpt-5.4-nano-2026-03-17",
                 "choices": [{"index": 0, "finish_reason": "stop",
-                             "message": {"role": "assistant",
-                                         "content": "{}"}}],
+                             "message": message}],
                 "usage": {"prompt_tokens": 9, "completion_tokens": 2,
                           "total_tokens": 11}}).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Content-Length", str(len(reply)))
             self.end_headers()
-            self.wfile.write(body)
+            self.wfile.write(reply)
 
     server = HTTPServer(("127.0.0.1", 0), Azure)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    usage.install_litellm_logger()
+    monkeypatch.setenv("AZURE_API_KEY", "none")
+    monkeypatch.setenv("AZURE_API_VERSION", OLD)
+    monkeypatch.setenv("AZURE_API_BASE",
+                       f"http://127.0.0.1:{server.server_address[1]}")
+    yield seen
+    server.shutdown()
+    usage._API_VERSIONS.clear()
+
+
+def call_graphiti(backend_llm):
+    import asyncio
+
+    pytest.importorskip("graphiti_core")
+    from pydantic import BaseModel
+
+    from cerebrum.utils import graphiti
+
+    class Edges(BaseModel):
+        edges: list[str] = []
+
+    client = graphiti.llm_client(backend_llm)
+    asyncio.run(client._generate_response(
+        [SimpleNamespace(role="user", content="x")], Edges))
+
+
+def call_amem(backend_llm):
+    amem.llm_controller(backend_llm).get_completion(
+        "x", {"type": "json_schema", "json_schema": {
+            "name": "response", "schema": {
+                "type": "object",
+                "properties": {"tags": {"type": "array", "items": {
+                    "type": "string"}}}}}})
+
+
+def call_mem0(backend_llm):
+    pytest.importorskip("mem0")
+    config = usage.mem0_llm_config(backend_llm)["config"]
+    client = usage._seeded_litellm_class()(SimpleNamespace(
+        model=config["model"], temperature=0.0, max_tokens=2000, top_p=0.1))
+    client.seed = backend_llm["seed"]
+    client.generate_response([{"role": "user", "content": "json"}],
+                             {"type": "json_object"})
+
+
+CALLS = {"graphiti": call_graphiti, "amem": call_amem, "mem0": call_mem0}
+
+
+@pytest.mark.parametrize("backend", ["graphiti", "amem"])
+def test_a_json_schema_reaches_a_gpt_5_model_at_its_own_api_version(
+        azure, backend):
+    """At the project's version LiteLLM makes gpt-4o's schema a forced
+    tool call, and sends a gpt-5 model's as ``json_schema``, which Azure
+    refuses before 2024-08-01-preview: the extractor's own version goes
+    with the call (the review of Subtask 20c's step 2)."""
+    CALLS[backend]({**NANO, "api_version": "2024-10-21"})
+    sent = azure[-1]
+    assert "/deployments/gpt-5.4-nano/" in sent["path"]
+    assert "api-version=2024-10-21" in sent["path"]
+    assert sent["response_format"]["type"] == "json_schema"
+    # gpt-4o, with none of its own, is called as in every recorded run.
+    CALLS[backend]({**NANO, "model": "gpt-4o"})
+    sent = azure[-1]
+    assert f"api-version={OLD}" in sent["path"]
+    assert sent["tool_choice"] and "response_format" not in sent
+
+
+def test_mem0s_call_carries_the_extractors_api_version_too(azure):
+    CALLS["mem0"]({**NANO, "api_version": "2024-10-21"})
+    assert "api-version=2024-10-21" in azure[-1]["path"]
+    CALLS["mem0"](NANO)  # the version is dropped with the setting
+    assert f"api-version={OLD}" in azure[-1]["path"]
+
+
+def test_an_api_version_that_could_not_be_sent_is_refused():
+    with pytest.raises(ValueError, match="seed"):
+        usage.mem0_llm_config({**NANO, "seed": None, "api_version": "v"})
+    with pytest.raises(ValueError, match="Azure"):
+        usage.pin_api_version({"provider": "ollama", "model": "q",
+                               "api_version": "v"})
+
+
+def test_azures_snapshot_reaches_the_record_through_litellm(azure):
+    """The name recorded is the snapshot's, the price key the
+    deployment's. A cell is read only when one model served it."""
     tag = uuid.uuid4().hex
-    try:
-        with usage.tagged(tag):
-            litellm.completion(
-                model="azure/gpt-5.4-nano", api_key="none",
-                api_base=f"http://127.0.0.1:{server.server_address[1]}",
-                api_version="2024-10-21", temperature=0.0, seed=1,
-                messages=[{"role": "user", "content": "x"}])
-        out = usage.summarize(usage.ACCUMULATOR.take(tag),
-                              usage.BACKEND_EXTRACTION)
-    finally:
-        server.shutdown()
-    assert "/deployments/gpt-5.4-nano/" in paths[0]
+    with usage.tagged(tag):
+        call_amem(NANO)
+    records = usage.ACCUMULATOR.take(tag)
+    out = usage.summarize(records, usage.BACKEND_EXTRACTION)
     assert out["models"] == ["azure/gpt-5.4-nano"]
     assert out["served_models"] == ["gpt-5.4-nano-2026-03-17"]
     assert (out["prompt_tokens"], out["completion_tokens"]) == (9, 2)
@@ -384,7 +467,8 @@ def test_every_results_file_records_its_extractor(tmp_path, v2_path):
         {"backend_llm": NANO, "backend_extraction": True}, trials)
     assert record == {
         "provider": "azure_openai", "model": "gpt-5.4-nano",
-        "temperature": 0.0, "seed": 20261105, "extracts": True,
+        "temperature": 0.0, "seed": 20261105, "api_version": None,
+        "extracts": True,
         "calls": 6, "served_models": ["snapshot-0", "snapshot-1"]}
     assert ran(o)[1].extractor["model"] == "gpt-5.4-nano"
 
@@ -395,6 +479,7 @@ def test_a_run_with_no_kernel_settings_records_no_extractor():
 
 @pytest.mark.parametrize("backend_llm, ok", [
     (NANO, True), ({**NANO, "model": "gpt-4o"}, False),
+    ({**NANO, "api_version": "2024-10-21"}, False),
     ({**NANO, "provider": "ollama"}, False), (None, False)])
 def test_the_extractor_is_checked_before_any_trial(backend_llm, ok):
     reply = SimpleNamespace(raise_for_status=lambda: None,
@@ -488,10 +573,10 @@ def test_a_trial_that_cannot_be_priced_stops_the_cell(tmp_path, v2_path):
     assert metadata.run_settings["backend_spend"]["stopped"] is True
 
 
-def failed_trial(o, index):
+def failed_trial(o, index, message="Error parsing extraction response"):
     trial = TrialResult(trial_index=index, condition="kernel_shared",
                         method="kernel_shared", failed=True,
-                        error_message="history: boom")
+                        error_message=message)
     o._record_spend(trial, SimpleNamespace(method="kernel_shared"))
     return trial
 
@@ -534,6 +619,34 @@ def test_a_failed_trial_whose_calls_cannot_be_read_stops_the_window(
     assert not o.spend.room()
     with pytest.raises(ValueError, match="unknown"):
         with_ledger(tmp_path, v2_path)
+
+
+def test_a_failed_trial_that_reads_as_no_call_is_unknown(tmp_path, v2_path):
+    """An earlier read may have emptied the record."""
+    o = with_ledger(tmp_path, v2_path)
+    with patch.object(run_evaluation, "read_backend_usage",
+                      lambda url, user_id: {
+                          "backend_llm_tokens": TokenUsage()}):
+        failed_trial(o, 0)
+    assert ledger_lines(o.spend.path)[0]["usd"] is None
+    assert not o.spend.room()
+
+
+def test_a_trial_the_extractor_did_not_fail_stops_the_cell(tmp_path,
+                                                           v2_path):
+    """The store or the harness failed it: the cell cannot be read, so
+    its other users are not paid for."""
+    for name, message, goes_on in (
+            ("a", "Error parsing extraction response", True),
+            ("b", "history: ConnectionError: refused", False)):
+        o = with_ledger(tmp_path, v2_path, name)
+        with patch.object(run_evaluation, "read_backend_usage",
+                          lambda url, user_id: {
+                              "backend_llm_tokens": TokenUsage(
+                                  calls=1, models=["azure/gpt-4o"])}):
+            failed_trial(o, 0, message)
+        assert o.spend.room() is goes_on
+        assert bool(o.spend.record()["halted"]) is not goes_on
 
 
 def test_a_run_stopped_at_its_ceiling_exits_with_its_own_status(capsys):

@@ -105,6 +105,11 @@ class SpendCeiling:
         self.before = ledger_usd(self.path)
         self.trials: List[Optional[float]] = []
         self.stopped = False
+        self.halted: Optional[str] = None
+
+    def halt(self, why: str) -> None:
+        """Run no further trial, whatever the ceiling."""
+        self.halted = self.halted or why
 
     @property
     def spent(self) -> float:
@@ -117,7 +122,7 @@ class SpendCeiling:
                 self.before + self.spent + max(self.trials, default=0.0)
                 > self.ceiling or self.before >= self.ceiling):
             self.stopped = True
-        return not self.stopped
+        return not (self.stopped or self.halted)
 
     def add(self, trial_index: int, usage: Optional[dict]) -> None:
         """Record a trial's backend usage; None when it is unknown."""
@@ -143,7 +148,7 @@ class SpendCeiling:
         return {"ledger": str(self.path), "ceiling_usd": self.ceiling,
                 "before_usd": round(self.before, 6),
                 "cell_usd": round(self.spent, 6),
-                "stopped": self.stopped,
+                "stopped": self.stopped, "halted": self.halted,
                 "priced_as": self.priced_as,
                 "prices_as_of": self.prices["as_of"]}
 

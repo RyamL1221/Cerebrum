@@ -191,6 +191,37 @@ def litellm_model_name(provider: str, model: str) -> str:
     return f"{prefixes[provider]}/{model}"
 
 
+# ``memory.backend_llm.api_version`` by LiteLLM model name, set when a
+# backend's client is built (``pin_api_version``).
+_API_VERSIONS: Dict[str, str] = {}
+
+
+def pin_api_version(backend_llm: dict) -> None:
+    """Send the pinned LLM's calls with ``memory.backend_llm``'s own
+    ``api_version``, when it has one; without one LiteLLM reads
+    ``AZURE_API_VERSION``, as for every other Azure call (AIOS Subtask
+    20c). Graphiti and A-MEM ask for a JSON schema. At this project's
+    Azure version, 2024-02-15-preview, LiteLLM turns that into a forced
+    tool call for gpt-4o; for a gpt-5 model it sends ``json_schema`` as
+    it is, which Azure takes only from 2024-08-01-preview on. Each
+    client builder calls this; each call adds ``request_options``."""
+    model = litellm_model_name(backend_llm["provider"], backend_llm["model"])
+    version = backend_llm.get("api_version")
+    if not version:
+        _API_VERSIONS.pop(model, None)
+        return
+    if not model.startswith("azure/"):
+        raise ValueError("memory.backend_llm.api_version is Azure's only")
+    _API_VERSIONS[model] = str(version)
+
+
+def request_options(model: str) -> Dict[str, str]:
+    """What a backend's LiteLLM call to ``model`` adds: its pinned
+    ``api_version``, or nothing."""
+    version = _API_VERSIONS.get(model)
+    return {"api_version": version} if version else {}
+
+
 def mem0_llm_config(backend_llm: dict) -> dict:
     """Mem0's ``llm`` config for the pinned internal LLM
     (``memory.backend_llm``): Mem0's ``litellm`` provider, so each call
@@ -204,6 +235,10 @@ def mem0_llm_config(backend_llm: dict) -> dict:
         raise ValueError("memory.backend_llm needs a provider and a model")
     if provider not in ("azure_openai", "ollama"):
         raise ValueError(f"unsupported backend_llm provider {provider!r}")
+    if backend_llm.get("api_version") and backend_llm.get("seed") is None:
+        # Only the seeded client adds request_options.
+        raise ValueError("memory.backend_llm.api_version needs a seed")
+    pin_api_version(backend_llm)
     return {"provider": "litellm", "config": {
         "model": litellm_model_name(provider, model),
         "temperature": backend_llm.get("temperature", 0.1),
@@ -241,6 +276,7 @@ def _seeded_litellm_class():
                 "temperature": self.config.temperature,
                 "max_tokens": self.config.max_tokens,
                 "top_p": self.config.top_p,
+                **request_options(self.config.model),
             }
             if self.seed is not None:
                 params["seed"] = self.seed

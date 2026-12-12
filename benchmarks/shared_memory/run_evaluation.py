@@ -81,6 +81,7 @@ from benchmarks.shared_memory.dataset import (
 )
 from benchmarks.shared_memory import ablation as ablation_switches
 from benchmarks.shared_memory import cost
+from benchmarks.shared_memory.metrics import extractor_fault
 from benchmarks.shared_memory import local_models
 from benchmarks.shared_memory import stress
 from benchmarks.shared_memory import history
@@ -129,8 +130,10 @@ DEFAULT_VARIANT_SEED = 20261106
 DEFAULT_FAULT_SEED = 20261116
 QUOTA_MIN_WRITES = 4
 LOAD_LEVELS = (1, 4, 16)
-# The exit status of a run that stopped at --backend-ceiling.
+# The exit statuses of a run that stopped at --backend-ceiling, and of
+# one that kept a ledger and stopped at a failed trial.
 STOPPED_AT_CEILING = 4
+STOPPED_AT_FAILURE = 5
 
 
 class _Unjudged:
@@ -221,14 +224,21 @@ def read_backend_usage(kernel_url: str, user_id: str) -> dict:
     }
 
 
+def extractor_name(backend_llm: dict) -> str:
+    """``memory.backend_llm`` as ``provider/model[@api_version]``."""
+    name = f"{backend_llm.get('provider')}/{backend_llm.get('model')}"
+    version = backend_llm.get("api_version")
+    return f"{name}@{version}" if version else name
+
+
 def check_extractor(kernel_url: str, expected: str) -> None:
     """Fail unless the kernel's ``memory.backend_llm`` is ``expected``
-    (``provider/model``). Every locus takes its extractor from there,
-    and the harness cannot switch it (AIOS Subtask 20c)."""
+    (``provider/model``, ``@api_version`` when it pins one). Every locus
+    takes its extractor from there, and the harness cannot switch it
+    (AIOS Subtask 20c)."""
     response = requests.get(f"{kernel_url}/memory/config", timeout=10)
     response.raise_for_status()
-    found = response.json().get("backend_llm") or {}
-    actual = f"{found.get('provider')}/{found.get('model')}"
+    actual = extractor_name(response.json().get("backend_llm") or {})
     if actual != expected:
         raise SystemExit(
             f"--extractor {expected}: the kernel at {kernel_url} has "
@@ -249,7 +259,7 @@ def extractor_record(config_snapshot: dict,
     tokens = [t.backend_llm_tokens for t in trials]
     return {
         **{key: backend_llm.get(key) for key in (
-            "provider", "model", "temperature", "seed")},
+            "provider", "model", "temperature", "seed", "api_version")},
         "extracts": snapshot.get("backend_extraction"),
         "calls": sum(t.calls for t in tokens),
         "served_models": sorted({m for t in tokens
@@ -607,7 +617,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         default=None,
         help=(
             "The memory backend's LLM the kernel must have, as "
-            "provider/model (memory.backend_llm, e.g. "
+            "provider/model[@api_version] (memory.backend_llm, e.g. "
             "'azure_openai/gpt-4o'). Checked against /memory/config "
             "before any trial. Every results file records the extractor, "
             "with or without this."
@@ -1535,7 +1545,15 @@ class EvaluationOrchestrator:
     def _record_spend(self, trial: TrialResult, pipeline) -> None:
         """Add a trial's backend usage to the ledger. A failed trial may
         have made calls nobody read: in the kernel locus they are read
-        now. Usage that cannot be read is unknown, not $0."""
+        now. Usage that cannot be read is unknown, not $0, and so is a
+        failed trial's that reads as no call: an earlier read may have
+        emptied the record. A trial that failed for any reason but its
+        extractor's reply stops the cell: the rest would be paid for and
+        not read (AIOS docs/FULL_GRID.md, "Decided", 3)."""
+        if trial.failed and not extractor_fault(
+                {"failed": True, "error_message": trial.error_message}):
+            self.spend.halt(f"user {trial.trial_index} failed: "
+                            f"{trial.error_message}"[:300])
         tokens = trial.backend_llm_tokens
         if trial.failed and not tokens.calls:
             tokens = None
@@ -1548,6 +1566,8 @@ class EvaluationOrchestrator:
                         self.kernel_url, f"{data.user_id}__{pipeline.method}"
                     )["backend_llm_tokens"]
                     trial.backend_llm_tokens = tokens
+                    if not tokens.calls:
+                        tokens = None
                 except Exception as e:
                     logger.error("Trial %d: backend spend unknown: %s",
                                  trial.trial_index, e)
@@ -1888,9 +1908,9 @@ class EvaluationOrchestrator:
                     if spend is not None and not spend.room():
                         logger.error(
                             "Stopped before user %d: $%.4f spent of the "
-                            "$%s ceiling", i,
-                            self.spend.before + self.spend.spent,
-                            self.backend_ceiling)
+                            "$%s ceiling; %s", i, spend.before + spend.spent,
+                            self.backend_ceiling,
+                            spend.halted or "another user could pass it")
                         break
                     result = self.run_single_trial(
                         i, method_name, pipeline,
@@ -2074,6 +2094,10 @@ def main():
         print(f"STOPPED AT THE CEILING: "
               f"{json.dumps(orchestrator.spend.record())}")
         raise SystemExit(STOPPED_AT_CEILING)
+    spend = getattr(orchestrator, "spend", None)
+    if isinstance(spend, cost.SpendCeiling) and spend.halted:
+        print(f"STOPPED AT A FAILED TRIAL: {json.dumps(spend.record())}")
+        raise SystemExit(STOPPED_AT_FAILURE)
 
     # Legacy --condition path: print the original summary format
     if args.condition is not None:

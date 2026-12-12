@@ -44,11 +44,13 @@ def write(root, window, change=None, only=None, extractor=None):
     for cell in x.cells(USERS):
         if only and cell.name not in only:
             continue
-        provider, model = (extractor or EXTRACTORS[window]).split("/")
+        name, _, version = (extractor or EXTRACTORS[window]).partition("@")
+        provider, model = name.split("/")
         trials = [trial(cell, i) for i in range(90, 90 + cell.users)]
         meta = {"config_snapshot": {"provider": cell.backend},
                 "dataset": {"name": cell.dataset},
                 "extractor": {"provider": provider, "model": model,
+                              "api_version": version or None,
                               "calls": 9, "served_models": ["snapshot"]}}
         if change:
             change(cell, trials, meta)
@@ -102,8 +104,8 @@ def test_the_test_users_have_each_probe_the_rule_reads():
 # -- the cost statement -------------------------------------------------------
 
 @pytest.mark.parametrize("window, expected, ceiling", [
-    ("nano", "Expected: $7.25.", "CEILING: $10.00."),
-    ("mini", "Expected: $27.04.", "CEILING: $35.00."),
+    ("nano", "Expected: $7.33.", "CEILING: $10.00."),
+    ("mini", "Expected: $27.32.", "CEILING: $35.00."),
     ("reference", "Expected: $86.05.", "CEILING: $99.00.")])
 def test_the_cost_statement_is_the_documents(window, expected, ceiling):
     text = x.cost_statement(x.WINDOWS[window])
@@ -118,6 +120,8 @@ def test_the_statement_says_what_the_window_already_spent(tmp_path, capsys):
     assert x.main(["cost", "--window", "nano", "--root",
                    str(tmp_path)]) == 0
     assert "Already spent in this window: $1.25" in capsys.readouterr().out
+    x.main(["cost", "--window", "nano", "--ceiling", "15"])
+    assert "CEILING: $15.00" in capsys.readouterr().out
 
 
 # -- the absolute lines -------------------------------------------------------
@@ -235,7 +239,7 @@ def test_an_equal_candidate_passes(tmp_path):
     found = both(tmp_path)
     assert (found["status"], failing(found)) == ("passed", [])
     assert x.decision({"nano": found}, EXTRACTORS) == (
-        "azure_openai/gpt-5.4-nano is the grid's extractor")
+        "azure_openai/gpt-5.4-nano@2024-10-21 is the grid's extractor")
 
 
 def test_a_dry_run_names_no_extractor(tmp_path):
@@ -329,12 +333,19 @@ def test_v1_task_coverage_is_paired(tmp_path):
 
 
 def test_a_coverage_nobody_measured_does_not_pass(tmp_path):
-    """One user without a block is a missing pair, not one fewer."""
+    """One user without a block is a missing pair, not one fewer; and a
+    measure the reference lacks is no loss of the candidate's."""
     def blank(trials, meta):
         trials[0]["injection_diagnostics"]["block_text"] = None
 
-    assert failing(both(tmp_path, in_cell("v1_mem0", blank))) == [
-        ("v1_mem0", "task_values_in_block")]
+    for name, candidate, reference in (
+            ("a", in_cell("v1_mem0", blank), None),
+            ("b", None, in_cell("v1_mem0", blank))):
+        found = both(tmp_path / name, candidate, reference)
+        assert found["status"] == "undecided"
+        assert [(line["cell"], line["line"]) for line in found["lines"]
+                if line["passed"] is None] == [
+            ("v1_mem0", "task_values_in_block")]
 
 
 def notes(**counts):
@@ -358,7 +369,12 @@ def test_an_amem_cell_without_its_counts_does_not_pass(tmp_path):
         for t in trials:
             t["amem_notes"] = None
 
-    assert both(tmp_path, in_cell("v2_amem", none))["status"] == "failed"
+    found = both(tmp_path, in_cell("v2_amem", none))
+    assert (found["status"], found["why"]) == (
+        "undecided", "a line was not measured")
+    # Nor does the reference's missing count fail the candidate.
+    assert both(tmp_path / "b", None, in_cell("v2_amem", none))[
+        "status"] == "undecided"
 
 
 def test_a_line_the_reference_breaks_is_reported_and_saves_nobody(tmp_path):
@@ -378,6 +394,162 @@ def test_different_inputs_are_not_compared(tmp_path):
     found = both(tmp_path, in_cell(
         "v1_mem0", lambda t, m: t[0].update(input_sha256="other")))
     assert found["status"] == "undecided" and "inputs" in found["why"]
+
+
+@pytest.mark.parametrize("edit", [
+    lambda m: m.update(run_settings={"kernel_sessions": False}),
+    lambda m: m["config_snapshot"].update(max_injected_memories=5),
+    lambda m: m.update(decoding={"temperature": 1.0})])
+def test_cells_under_other_settings_are_not_compared(tmp_path, edit):
+    found = both(tmp_path, None, in_cell("v1_mem0", lambda t, m: edit(m)))
+    assert found["status"] == "undecided" and "settings" in found["why"]
+
+
+def test_the_extractor_and_the_spend_are_no_difference_in_settings(tmp_path):
+    def own(cell, trials, meta):
+        meta["run_settings"] = {"kernel_sessions": True,
+                                "backend_spend": {"cell_usd": len(trials)}}
+        meta["config_snapshot"]["backend_llm"] = {"model": "gpt-5.4-nano"}
+
+    def base(cell, trials, meta):
+        meta["run_settings"] = {"kernel_sessions": True}
+        meta["config_snapshot"]["backend_llm"] = {"model": "gpt-4o"}
+
+    assert both(tmp_path, own, base)["status"] == "passed"
+
+
+# -- trials the extractor failed ----------------------------------------------
+
+PARSE = ("writer_failed: profile_agent in session 2: ProviderError: Mem0 "
+         "stored nothing after a failure it swallowed: Error parsing "
+         "extraction response: Expecting value: line 1 column 1 (char 0)")
+
+
+def fault(count, message=PARSE):
+    def edit(trials, meta):
+        for t in trials[:count]:
+            t.update(failed=True, error_message=message)
+    return edit
+
+
+@pytest.mark.parametrize("message, the_extractors", [
+    (PARSE, True),
+    ("backend_extraction_failed: stored no rows: task_agent", True),
+    ("writer_failed: ProviderError: Graphiti add failed: 3 validation "
+     "errors for ExtractedEdges", True),
+    ("writer_failed: ProviderError: Mem0 stored nothing after a failure it "
+     "swallowed: LLM extraction failed: Connection error", False),
+    ("backend_extraction_failed: no backend LLM calls recorded", False),
+    ("backend_rows_unlisted: its writer does not list the rows", False),
+    ("history: ConnectionError: refused", False), (None, False)])
+def test_whose_fault_a_failed_trial_is(message, the_extractors):
+    """Only a reply that came and could not be used is the model's."""
+    from benchmarks.shared_memory.metrics import extractor_fault
+
+    assert extractor_fault({"failed": True, "error_message": message}) \
+        is the_extractors
+    assert not extractor_fault({"failed": False, "error_message": message})
+
+
+def test_a_trial_the_extractor_failed_counts_as_its_loss(tmp_path):
+    """Not a gap that a relaunch would draw again: one write lost, no
+    value in any block; the cell is complete."""
+    found = both(tmp_path, in_cell("v2_mem0", fault(1)))
+    assert found["absolute"]["status"] == "passed"
+    assert found["status"] == "passed"
+    lines = {line["line"]: line["candidate"] for line in found["lines"]
+             if line["cell"] == "v2_mem0"}
+    assert lines == {"writes_without_fact": 1, **{
+        f"{kind}: users without the value in the block": 1
+        for kind in x.VALUE_PROBES}}
+    assert x.cell_state(tmp_path, "nano", x.cells(USERS)[0],
+                        EXTRACTORS["nano"]) == "complete"
+    worse = both(tmp_path / "b", in_cell("v2_mem0", fault(4)))
+    assert worse["status"] == "failed"
+    assert gate(tmp_path / "b", "mini") is None
+
+
+def test_a_v1_trial_the_extractor_failed_has_no_coverage(tmp_path):
+    found = both(tmp_path, in_cell(
+        "v1_mem0", fault(2, "backend_extraction_failed: stored no rows: "
+                            "task_agent")))
+    assert failing(found) == [("v1_mem0", "profile_facts_in_block"),
+                              ("v1_mem0", "task_values_in_block")]
+
+
+# -- the cells' states --------------------------------------------------------
+
+def check(root, backend, change=None, **trial_fields):
+    cell = next(c for c in x.CHECKS if c.backend == backend)
+    found = {**trial(cell, 89), **trial_fields}
+    provider, _, rest = EXTRACTORS["nano"].partition("/")
+    model, _, version = rest.partition("@")
+    path = x.results_path(root, "nano", cell)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"experiment_metadata": {
+        "config_snapshot": {"provider": backend},
+        "dataset": {"name": "users_v2"},
+        "extractor": {"provider": provider, "model": model,
+                      "api_version": version, "calls": 1,
+                      "served_models": ["s"]}},
+        "conditions": [{"trials": [found]}]}))
+    return x.cell_state(root, "nano", cell, EXTRACTORS["nano"])
+
+
+def test_a_candidates_window_first_checks_one_user_per_backend(capsys):
+    """User 89 is not one of the test's; the reference has no check."""
+    assert [c.name for c in x.window_cells("nano")[:3]] == [
+        "check_mem0", "check_graphiti", "check_amem"]
+    assert [c.first for c in x.window_cells("nano")[:4]] == [89, 89, 89, 90]
+    assert x.window_cells("reference") == x.cells()
+    x.main(["cells", "--window", "nano"])
+    assert capsys.readouterr().out.splitlines()[0] == (
+        "check_mem0 v2 mem0 89 1 -")
+
+
+def test_a_check_stops_a_window_whose_calls_do_not_work(tmp_path):
+    """A refused JSON schema fails Graphiti's trial, and A-MEM hides it:
+    its notes have no keywords. Sixty users are not yet paid for."""
+    assert check(tmp_path, "graphiti") == "complete"
+    assert "failed trials" in check(
+        tmp_path, "graphiti", failed=True, error_message="BadRequestError")
+    assert "Error parsing" in check(
+        tmp_path, "mem0", failed=True, error_message=PARSE)
+    assert check(tmp_path, "amem") == "complete"
+    assert "A-MEM's calls failed" in check(tmp_path, "amem", amem_notes={
+        "notes": 18, "generated": 0, "analysis_calls": 18,
+        "analysis_failed": 18, "evolution_calls": 17,
+        "evolution_failed": 17})
+
+
+def test_a_check_decides_nothing(tmp_path):
+    write(tmp_path, "nano")
+    check(tmp_path, "mem0", revoked_value_rows=[{"memory_id": "m"}])
+    assert absolute(tmp_path)["status"] == "passed"
+
+
+def test_a_cells_state_says_why_it_is_not_complete(tmp_path):
+    cell = x.cells(USERS)[0]
+    state = lambda: x.cell_state(tmp_path, "nano", cell,  # noqa: E731
+                                 EXTRACTORS["nano"])
+    assert state() == "absent"
+    write(tmp_path, "nano", in_cell("v2_mem0", lambda t, m: t.pop()))
+    assert state() == "3 of 4 users ran"
+
+
+def test_a_reference_cell_that_cannot_be_read_stops_behind_a_break(tmp_path):
+    """gpt-4o's own broken line is only reported; it must not hide that
+    a later, dear cell cannot be read."""
+    def change(cell, trials, meta):
+        if cell.name == "v2_mem0":
+            BREAKS["revoked_value_rows"](trials)
+        if cell.name == "v2_graphiti":
+            trials[0].update(failed=True, error_message="refused")
+
+    write(tmp_path, "reference", change)
+    argv = ["absolute", "--window", "reference", "--users", str(USERS),
+            "--root", str(tmp_path)]
+    assert x.main(argv) == x.UNREADABLE
 
 
 def test_cells_of_two_library_versions_are_not_compared(tmp_path):
@@ -429,7 +601,7 @@ def test_a_nano_that_fails_a_relative_line_opens_mini_on_the_reference(
     assert "every absolute line" in gate(tmp_path, "reference")
     assert compare(tmp_path, "mini")["status"] == "passed"
     assert x.report(tmp_path, EXTRACTORS, USERS)["decision"] == (
-        "azure_openai/gpt-5.4-mini is the grid's extractor")
+        "azure_openai/gpt-5.4-mini@2024-10-21 is the grid's extractor")
 
 
 def test_both_failed_keeps_gpt_4o(tmp_path):
@@ -446,4 +618,8 @@ def test_the_report_warns_before_a_reference_that_cannot_help(tmp_path):
     text = x.report(tmp_path, EXTRACTORS, USERS)["text"]
     assert "v2_graphiti: 1 writes stored no fact, 1 of a fact later" in text
     assert "nano CANNOT PASS whatever the reference says" in text
+    # Its own values on the lines the reference will decide.
+    assert "v1_mem0: profile_facts_in_block 0.800" in text
+    assert "v2_amem: 72 notes, share not generated 0.000" in text
+    assert "users without the value in the block: recall 0" in text
     assert "undecided: nano" in text

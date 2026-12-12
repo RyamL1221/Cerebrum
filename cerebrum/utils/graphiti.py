@@ -126,6 +126,7 @@ def _llm_client_class():
                 "temperature": self.temperature,
                 "max_tokens": min(int(max_tokens or MAX_TOKENS), MAX_TOKENS),
                 "response_format": response_format,
+                **usage.request_options(self.litellm_model),
             }
             if self.seed is not None:
                 params["seed"] = int(self.seed)
@@ -152,6 +153,7 @@ def llm_client(backend_llm: dict) -> Any:
     if provider not in ("azure_openai", "ollama"):
         raise ValueError(f"unsupported backend_llm provider {provider!r}")
     usage.install_litellm_logger()
+    usage.pin_api_version(backend_llm)
     return _llm_client_class()(
         usage.litellm_model_name(provider, model),
         float(backend_llm.get("temperature", 0.0)),

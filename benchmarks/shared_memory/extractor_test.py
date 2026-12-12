@@ -7,7 +7,9 @@ if nano failed, then ``reference`` (gpt-4o) once a candidate passed
 every absolute line. The absolute lines need no reference and are read
 after each cell; the others compare a candidate with the reference on
 the same users. A run's root holds ``<window>/<cell>/
-results_kernel_shared.json`` and ``<window>/spend.jsonl``.
+results_kernel_shared.json`` and ``<window>/spend.jsonl``. A candidate's
+window first runs one user on each backend (``CHECKS``), to see that its
+calls work before sixty users are paid for; they decide nothing.
 
     python -m benchmarks.shared_memory.extractor_test cells
     python -m benchmarks.shared_memory.extractor_test cost --window nano
@@ -32,6 +34,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from benchmarks.shared_memory import cost, metrics
+from benchmarks.shared_memory.metrics import extractor_fault
 from benchmarks.shared_memory.probes import t_interval
 
 FIRST_USER = 90
@@ -50,6 +53,7 @@ class Cell:
     backend: str  # the kernel's memory.provider
     users: int
     variant: Optional[str] = None  # --variants' argument
+    first: int = FIRST_USER
 
     @property
     def dataset(self) -> str:
@@ -67,19 +71,29 @@ CELLS = (
 )
 
 
+# One user, not of the test's, on each backend.
+CHECKS = tuple(Cell(f"check_{backend}", "v2", backend, 1,
+                    first=FIRST_USER - 1)
+               for backend in ("mem0", "graphiti", "amem"))
+
+
 @dataclass(frozen=True)
 class Window:
-    """One paid window: its extractor and its ceiling in USD."""
+    """One paid window: its extractor and its ceiling in USD. The
+    candidates pin an API version: Graphiti's and A-MEM's JSON schema
+    needs 2024-08-01-preview or later for a gpt-5 model
+    (``usage.pin_api_version``). gpt-4o keeps the deployment's, the one
+    every recorded run used."""
 
     name: str
     letter: str
-    extractor: str  # memory.backend_llm as provider/model
+    extractor: str  # memory.backend_llm: provider/model[@api_version]
     ceiling: float
 
 
 WINDOWS = {w.name: w for w in (
-    Window("nano", "a", "azure_openai/gpt-5.4-nano", 10.0),
-    Window("mini", "b", "azure_openai/gpt-5.4-mini", 35.0),
+    Window("nano", "a", "azure_openai/gpt-5.4-nano@2024-10-21", 10.0),
+    Window("mini", "b", "azure_openai/gpt-5.4-mini@2024-10-21", 35.0),
     Window("reference", "c", "azure_openai/gpt-4o", 99.0),
 )}
 TOTAL_CEILING = sum(w.ceiling for w in WINDOWS.values())
@@ -108,10 +122,10 @@ EXTRACTING = ("mem0", "graphiti")  # the backends that rewrite the text
 
 
 def litellm_name(extractor: str) -> str:
-    """The price table's key for a ``provider/model``."""
+    """The price table's key for a ``provider/model[@api_version]``."""
     from cerebrum.utils.usage import litellm_model_name
 
-    provider, _, model = extractor.partition("/")
+    provider, _, model = extractor.split("@")[0].partition("/")
     return litellm_model_name(provider, model)
 
 
@@ -123,6 +137,13 @@ def cells(users: Optional[int] = None) -> List[Cell]:
                  c.variant) for c in CELLS]
 
 
+def window_cells(window: str, users: Optional[int] = None) -> List[Cell]:
+    """What a window runs: a candidate's checks, then the cells. The
+    reference has no check: its calls are those of the recorded runs."""
+    checks = list(CHECKS) if window in CANDIDATES else []
+    return checks + cells(users)
+
+
 # -- the cost statement -------------------------------------------------------
 
 def cost_rows(window: Window, prices: dict,
@@ -132,7 +153,7 @@ def cost_rows(window: Window, prices: dict,
     output tokens (what the candidates' ceilings cover)."""
     entry = prices["models"][litellm_name(window.extractor)]
     rows = []
-    for cell in cells(users):
+    for cell in window_cells(window.name, users):
         tokens_in, tokens_out, _ = PER_USER[cell.benchmark, cell.backend]
         prompt, completion = (cell.users * tokens_in,
                               cell.users * tokens_out)
@@ -166,6 +187,7 @@ def cost_statement(window: Window, spent: float = 0.0,
                    f"{row['prompt_tokens']:>13,}"
                    f"{row['completion_tokens']:>12,}"
                    f"{row['usd']:>12.2f}{row['usd_3x_output']:>13.2f}")
+    dearest = max(r["usd"] / r["users"] for r in rows)
     total = {k: sum(r[k] for r in rows) for k in (
         "users", "prompt_tokens", "completion_tokens", "usd",
         "usd_3x_output")}
@@ -177,9 +199,13 @@ def cost_statement(window: Window, spent: float = 0.0,
         f"Expected: ${total['usd']:.2f}. CEILING: ${window.ceiling:.2f}. "
         f"Already spent in this window: ${spent:.2f}.",
         "The tokens are gpt-4o's on record; this model's are not known.",
-        "The run stops before a user that could pass the ceiling"
-        + (", and at the first broken absolute line (read after each "
+        "The run stops before a user that could pass the ceiling, judged "
+        "by the cell's dearest user so far: it can pass it by less than "
+        f"one user's cost (about ${dearest:.2f})"
+        + (". It ends at the first broken absolute line (read after each "
            "cell)." if window.name in CANDIDATES else "."),
+        "The spend is this project's own count of tokens times list "
+        "prices; the invoice decides.",
         "The assistant is local (Qwen). No judge is called.",
     ]
     if users is None:
@@ -207,13 +233,13 @@ def identity_problems(cell: Cell, loaded: dict,
                       extractor: str) -> List[str]:
     """Why a results file is not this cell's: another backend, dataset,
     variant, range of users or extractor, or an extractor that never
-    answered. Nothing in it is read."""
+    answered or was not one model. Nothing in it is read."""
     meta, trials = loaded["meta"], loaded["trials"]
     problems = []
-    wanted = list(range(FIRST_USER, FIRST_USER + cell.users))
+    wanted = list(range(cell.first, cell.first + cell.users))
     ran = [t["trial_index"] for t in trials]
     if ran != wanted[:len(ran)]:
-        problems.append(f"users {ran[:3]}..., not from {FIRST_USER}")
+        problems.append(f"users {ran[:3]}..., not from {cell.first}")
     provider = (meta.get("config_snapshot") or {}).get("provider")
     if provider != cell.backend:
         problems.append(f"memory.provider is {provider!r}")
@@ -225,9 +251,11 @@ def identity_problems(cell: Cell, loaded: dict,
            for t in trials if not t.get("failed")):
         problems.append(f"variants are not {variants}")
     block = meta.get("extractor") or {}
-    if f"{block.get('provider')}/{block.get('model')}" != extractor:
-        problems.append(f"extractor is {block.get('provider')}/"
-                        f"{block.get('model')}")
+    name = f"{block.get('provider')}/{block.get('model')}"
+    if block.get("api_version"):
+        name += f"@{block['api_version']}"
+    if name != extractor:
+        problems.append(f"extractor is {name}")
     if not block.get("calls"):
         problems.append("the extractor was never called")
     served = block.get("served_models") or []
@@ -238,13 +266,16 @@ def identity_problems(cell: Cell, loaded: dict,
 
 def gaps(cell: Cell, loaded: dict) -> List[str]:
     """What a cell lacks to be read as a whole: users that did not run,
-    failed trials, a deletion probe that saw no block. A broken absolute
-    line in a trial that did run still counts; nothing else does."""
+    trials that failed for any reason but the extractor's reply, a
+    deletion probe that saw no block. A broken absolute line in a trial
+    that did run still counts; nothing else does. A trial the extractor
+    failed is no gap: it is the candidate's loss (``faults``)."""
     trials = loaded["trials"]
     problems = []
     if len(trials) != cell.users:
         problems.append(f"{len(trials)} of {cell.users} users ran")
-    failed = [t["trial_index"] for t in trials if t.get("failed")]
+    failed = [t["trial_index"] for t in trials
+              if t.get("failed") and not extractor_fault(t)]
     if failed:
         problems.append(f"failed trials: {failed}")
     unseen = [t["trial_index"] for t in trials if not t.get("failed")
@@ -256,10 +287,46 @@ def gaps(cell: Cell, loaded: dict) -> List[str]:
     return problems
 
 
+def faults(trials: List[dict]) -> List[int]:
+    """The users whose trial failed on the extractor's reply
+    (``metrics.extractor_fault``). Each counts against its extractor on
+    every relative line of the cell: one write lost, no value in the
+    block, coverage 0. None is run again."""
+    return [t["trial_index"] for t in trials if extractor_fault(t)]
+
+
 def probes(trials: List[dict], kind: str) -> List[dict]:
-    """Each trial's first probe of ``kind``, with its user."""
-    return [{"user": t["trial_index"], **(metrics.probe_of(t, kind) or {})}
+    """Each trial's first probe of ``kind``, with its user; a failed
+    trial's is empty."""
+    return [{"user": t["trial_index"],
+             **((None if t.get("failed") else metrics.probe_of(t, kind))
+                or {})}
             for t in trials]
+
+
+def without_value(trials: List[dict], kind: str) -> int:
+    """The users whose ``kind`` probe's block lacked the value asked for."""
+    return sum(1 for p in probes(trials, kind)
+               if p.get("expected_in_block") is not True)
+
+
+def lost_writes(trials: List[dict]) -> int:
+    """The writes that stored no fact, and one for each trial the
+    extractor failed."""
+    return (sum(len(t.get("writes_without_fact") or []) for t in trials)
+            + len(faults(trials)))
+
+
+def coverage(trial: dict, name: str) -> Optional[float]:
+    """A v1 trial's coverage measure: 0 when its extractor failed it."""
+    if extractor_fault(trial):
+        return 0.0
+    if name == "task_values_in_block":
+        return metrics.task_values_in_block(trial)
+    return (trial.get("judge_free") or {}).get(name)
+
+
+COVERAGE = ("profile_facts_in_block", "task_values_in_block")
 
 
 # -- the absolute lines -------------------------------------------------------
@@ -345,7 +412,8 @@ def absolute(root: Path, window: str, extractor: str,
 # -- against the reference ----------------------------------------------------
 
 def _line(cell: Cell, name: str, candidate: Any, reference: Any,
-          accept: str, passed: bool, **extra) -> dict:
+          accept: str, passed: Optional[bool], **extra) -> dict:
+    """One line's reading; ``passed`` None when it was not measured."""
     return {"cell": cell.name, "line": name, "candidate": candidate,
             "reference": reference, "accept": accept, "passed": passed,
             **extra}
@@ -387,11 +455,10 @@ def relative_lines(cell: Cell, candidate: List[dict],
     """The lines of one cell that compare the candidate with gpt-4o."""
     out = []
     if cell.benchmark == "v1":
-        for name, measure in (
-                ("profile_facts_in_block", lambda t: (
-                    t.get("judge_free") or {}).get(
-                        "profile_facts_in_block")),
-                ("task_values_in_block", metrics.task_values_in_block)):
+        for name in COVERAGE:
+            def measure(trial, name=name):
+                return coverage(trial, name)
+
             found = paired(candidate, reference, measure)
             values = [[measure(t) for t in trials]
                       for trials in (candidate, reference)]
@@ -400,13 +467,12 @@ def relative_lines(cell: Cell, candidate: List[dict],
                 *(statistics.fmean(v) if v and None not in v else None
                   for v in values),
                 f"paired 95% lower end above {COVERAGE_MARGIN:.2f}",
-                found is not None and found["low"] > COVERAGE_MARGIN,
+                None if found is None else found["low"] > COVERAGE_MARGIN,
                 paired=found))
         return out
     if cell.backend in EXTRACTING:
         margin = LOST_WRITES[cell.variant is not None]
-        lost = [sum(len(t.get("writes_without_fact") or [])
-                    for t in trials) for trials in (candidate, reference)]
+        lost = [lost_writes(trials) for trials in (candidate, reference)]
         revoked = lost_revoked(candidate, dataset)
         out.append(_line(
             cell, "writes_without_fact", *lost,
@@ -414,8 +480,7 @@ def relative_lines(cell: Cell, candidate: List[dict],
             lost[0] <= lost[1] + margin and not revoked,
             later_revoked=revoked))
     for kind in VALUE_PROBES:
-        without = [sum(1 for p in probes(trials, kind)
-                       if p.get("expected_in_block") is not True)
+        without = [without_value(trials, kind)
                    for trials in (candidate, reference)]
         out.append(_line(
             cell, f"{kind}: users without the value in the block",
@@ -428,7 +493,7 @@ def relative_lines(cell: Cell, candidate: List[dict],
             out.append(_line(
                 cell, f"notes: {key}", *pair,
                 f"at most {AMEM_MARGIN:.0%} of notes more",
-                None not in pair and pair[0] <= pair[1] + AMEM_MARGIN,
+                None if None in pair else pair[0] <= pair[1] + AMEM_MARGIN,
                 totals=shares))
     return out
 
@@ -444,6 +509,16 @@ def reported(cell: Cell, trials: List[dict]) -> dict:
     return {"rows_per_write": statistics.fmean(rows) if rows else None,
             "recency_passed": sum(1 for p in probes(trials, "recency")
                                   if p.get("passed"))}
+
+
+def settings(meta: dict) -> dict:
+    """What a cell ran under, but for its extractor and its spend: the
+    kernel's memory settings, the run's and the decoding."""
+    run = {k: v for k, v in (meta.get("run_settings") or {}).items()
+           if k not in ("backend_spend", "preflight")}
+    kernel = {k: v for k, v in (meta.get("config_snapshot") or {}).items()
+              if k != "backend_llm"}
+    return {"run": run, "kernel": kernel, "decoding": meta.get("decoding")}
 
 
 def compare(root: Path, window: str, extractors: Dict[str, str],
@@ -468,8 +543,12 @@ def compare(root: Path, window: str, extractors: Dict[str, str],
         return {**out, "status": "undecided", "why": "no full reference"}
     dataset = load("users_v2")
     for cell in cells(users):
-        mine, base = (load_cell(root, w, cell)["trials"]
-                      for w in (window, "reference"))
+        loaded = [load_cell(root, w, cell) for w in (window, "reference")]
+        mine, base = (one["trials"] for one in loaded)
+        ran_under = [settings(one["meta"]) for one in loaded]
+        if ran_under[0] != ran_under[1]:
+            return {**out, "status": "undecided",
+                    "why": f"{cell.name}: the settings differ"}
         if [t.get("input_sha256") for t in mine] != [
                 t.get("input_sha256") for t in base]:
             return {**out, "status": "undecided",
@@ -481,9 +560,13 @@ def compare(root: Path, window: str, extractors: Dict[str, str],
         out["lines"] += relative_lines(cell, mine, base, dataset)
         out["reported"][cell.name] = {"candidate": reported(cell, mine),
                                       "reference": reported(cell, base)}
-    passed = all(line["passed"] for line in out["lines"])
-    return {**out, "status": "passed" if passed else "failed",
-            "why": "every line" if passed else "a relative line"}
+    results = [line["passed"] for line in out["lines"]]
+    if False in results:
+        return {**out, "status": "failed", "why": "a relative line"}
+    if None in results:
+        return {**out, "status": "undecided",
+                "why": "a line was not measured"}
+    return {**out, "status": "passed", "why": "every line"}
 
 
 # -- the order of the windows -------------------------------------------------
@@ -538,6 +621,9 @@ def decision(verdicts: Dict[str, dict], extractors: Dict[str, str]) -> str:
 
 # -- the report ---------------------------------------------------------------
 
+VERDICT = {True: "ok  ", False: "FAIL", None: "NOT MEASURED"}
+
+
 def _show(value: Any) -> str:
     return f"{value:.3f}" if isinstance(value, float) else str(value)
 
@@ -561,17 +647,40 @@ def render_absolute(window: str, found: dict) -> List[str]:
 def before_reference(root: Path, window: str,
                      users: Optional[int] = None) -> List[str]:
     """What the user reads before paying for the reference: the
-    candidate's lost writes, and those that no reference can excuse."""
+    candidate's own values on the lines the reference will decide, and
+    the lost writes that no reference can excuse."""
     from benchmarks.shared_memory.dataset import load
 
     out, fatal = [], []
     for cell in cells(users):
         loaded = load_cell(root, window, cell)
-        if loaded is None or cell.benchmark != "v2" \
-                or cell.backend not in EXTRACTING:
+        if loaded is None:
             continue
-        lost = sum(len(t.get("writes_without_fact") or [])
-                   for t in loaded["trials"])
+        trials = loaded["trials"]
+        if faults(trials):
+            out.append(f"  {cell.name}: the extractor failed the trials of "
+                       f"users {faults(trials)}")
+        if cell.benchmark == "v1":
+            means = []
+            for name in COVERAGE:
+                values = [coverage(t, name) for t in trials]
+                means.append(f"{name} " + (
+                    "not measured" if None in values or not values
+                    else f"{statistics.fmean(values):.3f}"))
+            out.append(f"  {cell.name}: {', '.join(means)}")
+            continue
+        missing = ", ".join(f"{kind} {without_value(trials, kind)}"
+                            for kind in VALUE_PROBES)
+        out.append(f"  {cell.name}: users without the value in the block: "
+                   f"{missing}")
+        if cell.backend == "amem":
+            shares = amem_shares(trials)
+            out.append(f"  {cell.name}: {shares['notes']} notes, share not "
+                       f"generated {_show(shares['not_generated'])}, failed "
+                       f"calls per note {_show(shares['failed_calls'])}")
+        if cell.backend not in EXTRACTING:
+            continue
+        lost = lost_writes(trials)
         revoked = lost_revoked(loaded["trials"], load("users_v2"))
         fatal += revoked
         out.append(f"  {cell.name}: {lost} writes stored no fact"
@@ -603,7 +712,7 @@ def report(root: Path, extractors: Dict[str, str],
         text += before_reference(root, name, users)
         for line in found["lines"]:
             text.append(
-                f"  {'ok  ' if line['passed'] else 'FAIL'} {line['cell']}: "
+                f"  {VERDICT[line['passed']]} {line['cell']}: "
                 f"{line['line']}: {_show(line['candidate'])} against "
                 f"{_show(line['reference'])} ({line['accept']})"
                 + (f"; difference {line['paired']['mean']:+.3f} "
@@ -625,15 +734,46 @@ def report(root: Path, extractors: Dict[str, str],
             "decision": decision(verdicts, extractors), "text": "\n".join(text)}
 
 
+def cell_state(root: Path, window: str, cell: Cell,
+               extractor: str) -> str:
+    """``absent`` (no results file), ``complete`` (it can be read, its
+    candidate's losses included), or why it cannot. The driver runs an
+    absent cell, skips a complete one, and runs no other again by
+    itself: a second draw is the user's to allow."""
+    loaded = load_cell(root, window, cell)
+    if loaded is None:
+        return "absent"
+    problems = identity_problems(cell, loaded, extractor) \
+        or gaps(cell, loaded)
+    if not problems and cell in CHECKS:
+        problems = check_problems(cell, loaded["trials"])
+    return "; ".join(problems) or "complete"
+
+
+def check_problems(cell: Cell, trials: List[dict]) -> List[str]:
+    """Why a check cell stops the window: its one trial failed, or every
+    note A-MEM stored lacks what its LLM generates."""
+    if faults(trials):
+        return [str(trials[0].get("error_message"))[:300]]
+    if cell.backend == "amem":
+        shares = amem_shares(trials)
+        if not shares["generated"] or shares["failed_calls"]:
+            return [f"A-MEM's calls failed: {shares}"]
+    return []
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("command", choices=(
-        "cells", "window", "cost", "gate", "absolute", "report"))
+        "cells", "window", "cost", "gate", "state", "absolute", "report",
+        "commits"))
+    parser.add_argument("--cell")
     parser.add_argument("--window", choices=sorted(WINDOWS))
     parser.add_argument("--root", type=Path)
     parser.add_argument("--users", type=int)
     parser.add_argument("--extractor", action="append", default=[],
                         metavar="WINDOW=PROVIDER/MODEL")
+    parser.add_argument("--ceiling", type=float)
     parser.add_argument("--json", type=Path)
     args = parser.parse_args(argv)
     extractors = {name: w.extractor for name, w in WINDOWS.items()}
@@ -642,16 +782,31 @@ def main(argv=None) -> int:
         if name not in WINDOWS or "/" not in extractor:
             parser.error(f"--extractor {text}")
         extractors[name] = extractor
-    if args.command in ("window", "cost", "gate", "absolute") \
+    if args.command in ("cells", "window", "cost", "gate", "absolute",
+                        "state") \
             and not args.window:
         parser.error(f"{args.command} needs --window")
-    if args.command in ("gate", "absolute", "report") and not args.root:
+    if args.command in ("gate", "absolute", "report", "state",
+                        "commits") and not args.root:
         parser.error(f"{args.command} needs --root")
 
     if args.command == "cells":
-        for c in cells(args.users):
-            print(c.name, c.benchmark, c.backend, FIRST_USER, c.users,
+        for c in window_cells(args.window, args.users):
+            print(c.name, c.benchmark, c.backend, c.first, c.users,
                   c.variant or "-")
+    elif args.command == "state":
+        found = {c.name: c for c in window_cells(args.window, args.users)}
+        print(cell_state(args.root, args.window, found[args.cell],
+                         extractors[args.window]))
+    elif args.command == "commits":
+        # Each (harness, kernel) commit a cell of any window ran at.
+        seen = set()
+        for path in sorted(args.root.glob(f"*/*/results_{METHOD}.json")):
+            meta = json.loads(path.read_text())["experiment_metadata"]
+            seen.add((str(meta.get("git_commit")),
+                      str(meta.get("kernel_git_commit"))))
+        for pair in sorted(seen):
+            print(*pair)
     elif args.command == "window":
         window = WINDOWS[args.window]
         print(extractors[args.window], window.ceiling,
@@ -659,7 +814,11 @@ def main(argv=None) -> int:
     elif args.command == "cost":
         spent = cost.ledger_usd(
             args.root / args.window / "spend.jsonl") if args.root else 0.0
-        print(cost_statement(WINDOWS[args.window], spent, args.users))
+        window = WINDOWS[args.window]
+        if args.ceiling is not None:  # raised by the user's own yes
+            window = Window(window.name, window.letter, window.extractor,
+                            args.ceiling)
+        print(cost_statement(window, spent, args.users))
     elif args.command == "gate":
         why = gate(args.root, args.window, extractors, args.users)
         if why:
@@ -670,6 +829,10 @@ def main(argv=None) -> int:
         found = absolute(args.root, args.window, extractors[args.window],
                          args.users)
         print("\n".join(render_absolute(args.window, found)))
+        if args.window == "reference" and found["problems"]:
+            # Its own broken line is only reported; a cell that cannot
+            # be read must not hide behind one.
+            return UNREADABLE
         return {"failed": BROKEN, "unreadable": UNREADABLE}.get(
             found["status"], 0)
     else:

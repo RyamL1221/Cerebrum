@@ -100,6 +100,7 @@ class LiteLLMController:
             "messages": [{"role": "system", "content": SYSTEM_MESSAGE},
                          {"role": "user", "content": prompt}],
             "temperature": self.temperature,
+            **usage.request_options(self.model),
         }
         if response_format:
             params["response_format"] = response_format
@@ -161,6 +162,7 @@ def llm_controller(backend_llm: dict) -> LiteLLMController:
     if provider not in ("azure_openai", "ollama"):
         raise ValueError(f"unsupported backend_llm provider {provider!r}")
     usage.install_litellm_logger()
+    usage.pin_api_version(backend_llm)
     return LiteLLMController(
         usage.litellm_model_name(provider, model),
         float(backend_llm.get("temperature", 0.0)),
