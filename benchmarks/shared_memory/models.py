@@ -325,6 +325,9 @@ class TokenUsage(BaseModel):
 
     ``models`` are LiteLLM-style names (``azure/gpt-4o``,
     ``ollama/nomic-embed-text``), the keys of ``prices.yaml``.
+    ``served_models`` are the names the replies carry (on Azure the
+    snapshot behind the deployment; AIOS Subtask 20c), recorded for the
+    backend's own LLM calls; [] elsewhere and in older files.
     """
 
     calls: int = 0
@@ -332,6 +335,7 @@ class TokenUsage(BaseModel):
     completion_tokens: int = 0
     total_tokens: int = 0
     models: List[str] = []
+    served_models: List[str] = []
 
     @classmethod
     def of_calls(
@@ -531,6 +535,10 @@ class TrialResult(BaseModel):
     writer_tokens: TokenUsage = TokenUsage()
     backend_llm_tokens: TokenUsage = TokenUsage()
     embedding_tokens: TokenUsage = TokenUsage()
+    # A-MEM's notes and calls (``cerebrum.utils.amem.summarize_notes``,
+    # AIOS Subtask 20c), read with the kernel's backend usage: None in
+    # the other loci, on another backend and in older files.
+    amem_notes: Optional[Dict[str, int]] = None
     latency_breakdown: LatencyBreakdown = LatencyBreakdown()
     # Where the memory logic ran (Subtask 8): "kernel", "replicated",
     # "native" or "none"; derived from the method when not given.
@@ -781,6 +789,12 @@ class ExperimentMetadata(BaseModel):
     # files written before, and a re-judged or re-validated file keeps
     # its run's own.
     local_models: Optional[dict] = None
+    # The memory backend's extractor (AIOS Subtask 20c): the kernel's
+    # ``memory.backend_llm``, which every locus uses, whether the
+    # backend extracts, the calls made and the models that answered
+    # (``run_evaluation.extractor_record``). Set by the orchestrator;
+    # None in older files.
+    extractor: Optional[dict] = None
 
 
 class ConditionResults(BaseModel):

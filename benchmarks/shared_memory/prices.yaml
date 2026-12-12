@@ -11,6 +11,16 @@ models:
   azure/gpt-4o:
     input: 2.50
     output: 10.00
+  # The extractor test's candidates (AIOS Subtask 20c, docs/FULL_GRID.md,
+  # "The extraction model"), read on 2026-12-12 from Microsoft's blog
+  # (March 2026). Cached input costs a tenth; it is not applied here, so
+  # a priced run is an upper bound.
+  azure/gpt-5.4-nano:
+    input: 0.20
+    output: 1.25
+  azure/gpt-5.4-mini:
+    input: 0.75
+    output: 4.50
   # Local models run on our own hardware through Ollama: no per-token
   # price. Their cost is time, which latency_breakdown records.
   ollama/llama3.1:8b:

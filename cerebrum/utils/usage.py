@@ -21,6 +21,11 @@ from typing import Any, Dict, Iterator, List, Optional
 
 BACKEND_EXTRACTION = "backend_extraction"
 EMBEDDING = "embedding"
+# A-MEM's own records (``UsageAccumulator.note``; AIOS Subtask 20c):
+# each note stored and each analysis or evolution call. They carry no
+# tokens, so no usage total counts them.
+AMEM_NOTE = "amem_note"
+AMEM_CALL = "amem_call"
 
 _tag: ContextVar[Optional[str]] = ContextVar("backend_usage_tag", default=None)
 
@@ -69,18 +74,30 @@ class UsageAccumulator:
         self, tag: str, purpose: str, model: str,
         prompt_tokens: Optional[int], completion_tokens: Optional[int],
         call_id: Optional[str] = None,
+        served_model: Optional[str] = None,
     ) -> None:
+        """One call's usage. ``model`` is the name it was asked of (the
+        key of the price table), ``served_model`` the one the reply
+        names: on Azure the snapshot behind the deployment."""
         with self._changed:
             self._records.setdefault(tag, []).append({
                 "trial_tag": tag,
                 "purpose": purpose,
                 "model": model,
+                "served_model": served_model,
                 "prompt_tokens": prompt_tokens,
                 "completion_tokens": completion_tokens,
             })
             if call_id is not None:
                 self._pending.get(tag, set()).discard(call_id)
             self._changed.notify_all()
+
+    def note(self, tag: str, purpose: str, **fields: Any) -> None:
+        """Record something a backend did that is no call with tokens
+        (``AMEM_NOTE``, ``AMEM_CALL``), beside the tag's usage."""
+        with self._changed:
+            self._records.setdefault(tag, []).append(
+                {"trial_tag": tag, "purpose": purpose, **fields})
 
     def take(self, tag: str, wait: float = 5.0) -> List[dict]:
         """Remove and return a tag's records, after waiting up to
@@ -135,6 +152,7 @@ def _logger_class():
                 getattr(usage, "prompt_tokens", None),
                 getattr(usage, "completion_tokens", None),
                 call_id=kwargs.get("litellm_call_id"),
+                served_model=getattr(response_obj, "model", None),
             )
 
         def log_failure_event(self, kwargs, response_obj, start_time,
@@ -288,7 +306,7 @@ def count_embeddings(client: Any, model: str,
 
 def summarize(records: List[dict], purpose: str) -> Dict[str, Any]:
     """Totals of one purpose's records: calls, prompt / completion /
-    total tokens and the models seen."""
+    total tokens, the models asked and the models the replies name."""
     rows = [r for r in records if r.get("purpose") == purpose]
     prompt = sum(r.get("prompt_tokens") or 0 for r in rows)
     completion = sum(r.get("completion_tokens") or 0 for r in rows)
@@ -298,4 +316,6 @@ def summarize(records: List[dict], purpose: str) -> Dict[str, Any]:
         "completion_tokens": completion,
         "total_tokens": prompt + completion,
         "models": sorted({r.get("model") or "" for r in rows} - {""}),
+        "served_models": sorted(
+            {str(r.get("served_model") or "") for r in rows} - {""}),
     }

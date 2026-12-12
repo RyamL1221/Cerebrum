@@ -67,7 +67,9 @@ class LiteLLMController:
     response_format, temperature)``) on LiteLLM. A-MEM asks for
     temperature 1.0 by default; the pinned temperature is used whatever
     it asks. Code fences are stripped, as Graphiti's client does. Errors
-    raise: A-MEM's own handlers decide what a failed call does."""
+    raise: A-MEM's own handlers decide what a failed call does. They
+    catch them and keep the note, so each call's outcome is recorded
+    under the trial's tag (``usage.AMEM_CALL``; ``summarize_notes``)."""
 
     def __init__(self, model: str, temperature: float,
                  seed: Optional[int]):
@@ -77,6 +79,20 @@ class LiteLLMController:
 
     def get_completion(self, prompt: str, response_format: dict = None,
                        temperature: float = None, **_) -> str:
+        wanted = _schema_properties(response_format)
+        kind = "evolution" if "should_evolve" in wanted else "analysis"
+        ok = False
+        try:
+            reply = self._complete(prompt, response_format)
+            ok = _usable(reply, wanted)
+            return reply
+        finally:
+            tag = usage.current_tag()
+            if tag and wanted:
+                usage.ACCUMULATOR.note(tag, usage.AMEM_CALL, kind=kind,
+                                       ok=ok)
+
+    def _complete(self, prompt: str, response_format: dict = None) -> str:
         import litellm
 
         params: Dict[str, Any] = {
@@ -91,6 +107,49 @@ class LiteLLMController:
             params["seed"] = int(self.seed)
         response = litellm.completion(**params)
         return strip_fences(response.choices[0].message.content or "")
+
+
+def _schema_properties(response_format: Optional[dict]) -> List[str]:
+    """The keys A-MEM's ``response_format`` asks for: ``keywords``,
+    ``context`` and ``tags`` (the analysis), or the evolution's six."""
+    schema = ((response_format or {}).get("json_schema") or {}).get(
+        "schema") or {}
+    return list(schema.get("properties") or {})
+
+
+def _usable(reply: Any, wanted: List[str]) -> bool:
+    """Whether ``reply`` is a JSON object with every key asked for."""
+    try:
+        data = json.loads(reply)
+    except (TypeError, ValueError):
+        return False
+    return isinstance(data, dict) and all(key in data for key in wanted)
+
+
+def _generated(note: Any) -> bool:
+    """Whether a stored note has the attributes A-MEM's LLM generates:
+    keywords, a context other than A-MEM's default, and tags."""
+    return (bool(note.keywords) and note.context not in (None, "", "General")
+            and bool(note.tags))
+
+
+def summarize_notes(records: List[dict]) -> Optional[Dict[str, int]]:
+    """A trial's A-MEM counts (AIOS docs/METRICS.md, "A-MEM's notes"):
+    the notes stored, those with their generated attributes, and the
+    analysis and evolution calls with how many failed (an error, or a
+    reply that is not a JSON object with every key asked for). None when
+    the records hold neither a note nor a call."""
+    notes = [r for r in records if r.get("purpose") == usage.AMEM_NOTE]
+    calls = [r for r in records if r.get("purpose") == usage.AMEM_CALL]
+    if not notes and not calls:
+        return None
+    out = {"notes": len(notes),
+           "generated": sum(1 for r in notes if r.get("generated"))}
+    for kind in ("analysis", "evolution"):
+        of_kind = [r for r in calls if r.get("kind") == kind]
+        out[f"{kind}_calls"] = len(of_kind)
+        out[f"{kind}_failed"] = sum(1 for r in of_kind if not r.get("ok"))
+    return out
 
 
 def llm_controller(backend_llm: dict) -> LiteLLMController:
@@ -262,6 +321,11 @@ def add_note(store: Any, content: str, **kwargs) -> Tuple[str, List[str]]:
                      and _state(store.memories[note_id_]) != state)
     logger.info("A-MEM evolved %d note(s) at note %s", len(changed),
                 note_id)
+    tag = usage.current_tag()
+    if tag and note_id in store.memories:
+        usage.ACCUMULATOR.note(
+            tag, usage.AMEM_NOTE,
+            generated=_generated(store.memories[note_id]))
     return note_id, changed
 
 

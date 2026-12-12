@@ -13,7 +13,9 @@ divided by the mean of the three judge scores).
 import argparse
 import csv
 import json
+import os
 import statistics
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, List, Optional
 
@@ -60,6 +62,90 @@ def price_usage(usage: dict, prices: dict) -> Optional[float]:
         usage.get("prompt_tokens", 0) * entry["input"]
         + usage.get("completion_tokens", 0) * entry["output"]
     ) / 1_000_000
+
+
+def ledger_usd(path: Path) -> float:
+    """The USD a spend ledger holds (0.0 without the file). A line
+    without a number under ``usd`` raises: an unknown spend is not
+    $0."""
+    if not Path(path).exists():
+        return 0.0
+    total = 0.0
+    with open(path) as handle:
+        for number, line in enumerate(handle, 1):
+            if not line.strip():
+                continue
+            usd = json.loads(line).get("usd")
+            if not isinstance(usd, (int, float)):
+                raise ValueError(f"{path}:{number}: a trial of unknown "
+                                 "spend; find it out before going on")
+            total += usd
+    return total
+
+
+class SpendCeiling:
+    """A run's backend LLM spend against a ceiling (AIOS Subtask 20c,
+    docs/FULL_GRID.md, "Decided", 3).
+
+    ``path`` is a JSONL ledger, one line per trial, written as soon as
+    the trial ends, so what a crashed cell spent is still counted; the
+    cells that share a ceiling share the file. ``room()`` says whether
+    another trial fits: the ledger's sum plus this cell's dearest trial
+    so far must not pass the ceiling. So a cell stops before the ceiling
+    but for its first trial, or one dearer than all before it. A trial
+    with no known price leaves no room. Prices are ``prices.yaml``'s,
+    with no cached-input discount; ``priced_as`` prices every call as
+    that model's (a dry run's stub, as the model it stands for)."""
+
+    def __init__(self, path: str, ceiling: Optional[float], run_id: str,
+                 priced_as: Optional[str] = None):
+        self.path, self.ceiling, self.run_id = Path(path), ceiling, run_id
+        self.priced_as = priced_as
+        self.prices = load_prices()
+        self.before = ledger_usd(self.path)
+        self.trials: List[Optional[float]] = []
+        self.stopped = False
+
+    @property
+    def spent(self) -> float:
+        return sum(usd or 0.0 for usd in self.trials)
+
+    def room(self) -> bool:
+        if None in self.trials:
+            self.stopped = True
+        elif self.ceiling is not None and (
+                self.before + self.spent + max(self.trials, default=0.0)
+                > self.ceiling or self.before >= self.ceiling):
+            self.stopped = True
+        return not self.stopped
+
+    def add(self, trial_index: int, usage: Optional[dict]) -> None:
+        """Record a trial's backend usage; None when it is unknown."""
+        usd = None if usage is None else price_usage(
+            {**usage, "models": [self.priced_as]} if self.priced_as
+            else usage, self.prices)
+        self.trials.append(usd)
+        usage = usage or {}
+        line = {"at": datetime.now(timezone.utc).isoformat(),
+                "run_id": self.run_id, "trial_index": trial_index,
+                "usd": usd, "priced": usd is not None,
+                **{key: usage.get(key) for key in (
+                    "calls", "prompt_tokens", "completion_tokens",
+                    "models", "served_models")}}
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with open(self.path, "a") as handle:
+            handle.write(json.dumps(line) + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+
+    def record(self) -> dict:
+        """What the results file records."""
+        return {"ledger": str(self.path), "ceiling_usd": self.ceiling,
+                "before_usd": round(self.before, 6),
+                "cell_usd": round(self.spent, 6),
+                "stopped": self.stopped,
+                "priced_as": self.priced_as,
+                "prices_as_of": self.prices["as_of"]}
 
 
 def trial_cost(trial: dict, prices: dict) -> Dict[str, Optional[float]]:

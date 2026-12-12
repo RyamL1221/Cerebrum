@@ -27,8 +27,9 @@ Usage::
 """
 
 import argparse
+import json
 import time
-from typing import Dict, Optional
+from typing import Dict, List, Optional
 import logging
 import os
 import statistics
@@ -79,6 +80,7 @@ from benchmarks.shared_memory.dataset import (
     with_agents,
 )
 from benchmarks.shared_memory import ablation as ablation_switches
+from benchmarks.shared_memory import cost
 from benchmarks.shared_memory import local_models
 from benchmarks.shared_memory import stress
 from benchmarks.shared_memory import history
@@ -105,7 +107,7 @@ from benchmarks.shared_memory.pilot_schedule import Schedule
 from benchmarks.shared_memory.results import ResultsWriter
 from benchmarks.shared_memory.synth import SyntheticDataGenerator
 from cerebrum.config.config_manager import config
-from cerebrum.utils import redact
+from cerebrum.utils import amem, redact
 
 logger = logging.getLogger(__name__)
 
@@ -127,6 +129,8 @@ DEFAULT_VARIANT_SEED = 20261106
 DEFAULT_FAULT_SEED = 20261116
 QUOTA_MIN_WRITES = 4
 LOAD_LEVELS = (1, 4, 16)
+# The exit status of a run that stopped at --backend-ceiling.
+STOPPED_AT_CEILING = 4
 
 
 class _Unjudged:
@@ -199,9 +203,11 @@ def check_kernel_provider(kernel_url: str, expected: str) -> None:
 
 def read_backend_usage(kernel_url: str, user_id: str) -> dict:
     """The kernel's record of its memory backend's own LLM and embedding
-    calls for one trial's user, as TokenUsage fields. Reading empties the
-    record. The kernel first waits for the user's writes, up to the
-    write barrier's timeout (Subtask 16), so the read outlasts it."""
+    calls for one trial's user, as TrialResult fields: the two
+    TokenUsages, and ``amem_notes``, A-MEM's notes and calls (None on
+    another backend; AIOS Subtask 20c). Reading empties the record. The
+    kernel first waits for the user's writes, up to the write barrier's
+    timeout (Subtask 16), so the read outlasts it."""
     response = requests.get(
         f"{kernel_url}/memory/cost",
         params={"user_id": user_id}, timeout=120,
@@ -211,6 +217,43 @@ def read_backend_usage(kernel_url: str, user_id: str) -> dict:
     return {
         "backend_llm_tokens": TokenUsage(**body["backend_llm_tokens"]),
         "embedding_tokens": TokenUsage(**body["embedding_tokens"]),
+        "amem_notes": amem.summarize_notes(body.get("records") or []),
+    }
+
+
+def check_extractor(kernel_url: str, expected: str) -> None:
+    """Fail unless the kernel's ``memory.backend_llm`` is ``expected``
+    (``provider/model``). Every locus takes its extractor from there,
+    and the harness cannot switch it (AIOS Subtask 20c)."""
+    response = requests.get(f"{kernel_url}/memory/config", timeout=10)
+    response.raise_for_status()
+    found = response.json().get("backend_llm") or {}
+    actual = f"{found.get('provider')}/{found.get('model')}"
+    if actual != expected:
+        raise SystemExit(
+            f"--extractor {expected}: the kernel at {kernel_url} has "
+            f"memory.backend_llm {actual}"
+        )
+
+
+def extractor_record(config_snapshot: dict,
+                     trials: List[TrialResult]) -> Optional[dict]:
+    """The ``extractor`` block of a results file: the memory block's
+    ``backend_llm``, whether the backend extracts, the LLM calls its
+    trials recorded and the models that answered them. None without a
+    ``backend_llm`` (no kernel answered)."""
+    snapshot = config_snapshot if isinstance(config_snapshot, dict) else {}
+    backend_llm = snapshot.get("backend_llm")
+    if not isinstance(backend_llm, dict):
+        return None
+    tokens = [t.backend_llm_tokens for t in trials]
+    return {
+        **{key: backend_llm.get(key) for key in (
+            "provider", "model", "temperature", "seed")},
+        "extracts": snapshot.get("backend_extraction"),
+        "calls": sum(t.calls for t in tokens),
+        "served_models": sorted({m for t in tokens
+                                 for m in t.served_models}),
     }
 
 
@@ -431,6 +474,16 @@ def build_arg_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--first-user",
+        type=int,
+        default=0,
+        help=(
+            "Index of the first user to run (default 0): --first-user 90 "
+            "--trials 60 runs users 90 to 149 of --dataset. Recorded as "
+            "run_settings.users."
+        ),
+    )
+    parser.add_argument(
         "--dataset",
         type=str,
         default=RANDOM,
@@ -546,6 +599,46 @@ def build_arg_parser() -> argparse.ArgumentParser:
             "Memory provider the kernel must be running (e.g. 'mem0', "
             "'in-house'). Checked against /memory/config before any "
             "trial; the run stops if it differs."
+        ),
+    )
+    parser.add_argument(
+        "--extractor",
+        type=str,
+        default=None,
+        help=(
+            "The memory backend's LLM the kernel must have, as "
+            "provider/model (memory.backend_llm, e.g. "
+            "'azure_openai/gpt-4o'). Checked against /memory/config "
+            "before any trial. Every results file records the extractor, "
+            "with or without this."
+        ),
+    )
+    parser.add_argument(
+        "--backend-ledger",
+        type=str,
+        default=None,
+        help=(
+            "Append each trial's backend LLM tokens and USD to this "
+            "JSONL file (cost.SpendCeiling)."
+        ),
+    )
+    parser.add_argument(
+        "--backend-ceiling",
+        type=float,
+        default=None,
+        help=(
+            "Stop before a trial that could take the ledger's sum past "
+            "this many USD. The finished trials are written, and the "
+            f"exit status is {STOPPED_AT_CEILING}."
+        ),
+    )
+    parser.add_argument(
+        "--backend-priced-as",
+        type=str,
+        default=None,
+        help=(
+            "Price the ledger's calls as this prices.yaml model, e.g. "
+            "azure/gpt-4o (default: the model called)."
         ),
     )
     parser.add_argument(
@@ -786,6 +879,10 @@ class EvaluationOrchestrator:
         ablate: list | None = None,
         variants: list | None = None,
         kernel_sessions: bool = True,
+        first_user: int = 0,
+        backend_ledger: str | None = None,
+        backend_ceiling: float | None = None,
+        backend_priced_as: str | None = None,
     ):
         # Subtask 19: every user's variants fixed (--variants), H their
         # number.
@@ -896,14 +993,39 @@ class EvaluationOrchestrator:
                 f"--schedule {self.schedule.name} is for "
                 f"{self.schedule.dataset}, not {self.dataset_name}"
             )
+        # A range of users (AIOS Subtask 20c): ``trials`` of them, from
+        # ``first_user``.
+        if first_user and not self.dataset:
+            raise ValueError("--first-user needs a --dataset")
         if trials is None:
-            trials = len(self.dataset) if self.dataset else 10
+            trials = (len(self.dataset) - first_user if self.dataset
+                      else 10)
+        if first_user and not (
+                0 < first_user < first_user + trials <= len(self.dataset)):
+            raise ValueError(
+                f"--first-user {first_user} --trials {trials}: "
+                f"{self.dataset_name} has users 0 to "
+                f"{len(self.dataset) - 1}"
+            )
+        self.first_user = first_user
         if self.dataset and trials > len(self.dataset):
             raise ValueError(
                 f"--trials {trials}: {self.dataset_name} has "
                 f"{len(self.dataset)} users"
             )
         self.trials = trials
+        if backend_ceiling is not None and not backend_ledger:
+            raise ValueError("--backend-ceiling needs a --backend-ledger")
+        if backend_ledger and (getattr(self, "load", 1) != 1
+                               or condition is not None
+                               or method == "all"):
+            raise ValueError("--backend-ledger runs one --method's users "
+                             "one at a time: no --load, --condition or "
+                             "--method all")
+        self.backend_ledger = backend_ledger
+        self.backend_ceiling = backend_ceiling
+        self.backend_priced_as = backend_priced_as
+        self.spend = None
         self.output_dir = output_dir
         self.write_csv = write_csv
         self.condition = condition
@@ -1067,8 +1189,10 @@ class EvaluationOrchestrator:
         agent = fault_agent_of(self.fault_seed, fault, trial_index, order)
         victim = None
         if fault == "wrong_user":
+            first = getattr(self, "first_user", 0)
             victim = self.dataset.user_v2(
-                (trial_index + 1) % self.trials, self.generator.run_id
+                first + (trial_index - first + 1) % self.trials,
+                self.generator.run_id
             ).user_id
         return agent, victim
 
@@ -1259,9 +1383,11 @@ class EvaluationOrchestrator:
                 logger.warning(
                     "Trial %d: backend usage unavailable: %s", trial_index, e
                 )
+        notes = backend_usage.pop("amem_notes", None)
         backend_usage = {
             key: value or TokenUsage() for key, value in backend_usage.items()
         }
+        backend_usage["amem_notes"] = notes
         # A backend that extracts but stored or called nothing failed
         # silently: the trial is failed, not completed (Subtask 10).
         silent = extraction_failure(
@@ -1331,9 +1457,15 @@ class EvaluationOrchestrator:
 
     def _run_settings(self) -> dict:
         """What a results file records about the run's settings: whether
-        its kernel trials ran in kernel sessions, and for v2 the rest."""
+        its kernel trials ran in kernel sessions, the users it was to
+        run, its backend spend when a ledger was kept, and for v2 the
+        rest."""
         sessions = {"kernel_sessions": getattr(self, "kernel_sessions",
-                                               True)}
+                                               True),
+                    "users": {"first": getattr(self, "first_user", 0),
+                              "count": getattr(self, "trials", None)}}
+        if getattr(self, "spend", None) is not None:
+            sessions["backend_spend"] = self.spend.record()
         if not getattr(self, "v2", False):
             return sessions
         return {**sessions, "benchmark": "v2", "control": self.control,
@@ -1386,9 +1518,41 @@ class EvaluationOrchestrator:
                 pool.submit(contextvars.copy_context().run,
                             self.run_single_trial, i, method_name,
                             pipeline, method=method_name)
-                for i in range(self.trials)
+                for i in self._users()
             ]
             return [future.result() for future in futures]
+
+    def _users(self) -> range:
+        """The user indices the run covers, in order."""
+        first = getattr(self, "first_user", 0)
+        return range(first, first + self.trials)
+
+    @property
+    def stopped_at_ceiling(self) -> bool:
+        spend = getattr(self, "spend", None)
+        return spend is not None and spend.stopped
+
+    def _record_spend(self, trial: TrialResult, pipeline) -> None:
+        """Add a trial's backend usage to the ledger. A failed trial may
+        have made calls nobody read: in the kernel locus they are read
+        now. Usage that cannot be read is unknown, not $0."""
+        tokens = trial.backend_llm_tokens
+        if trial.failed and not tokens.calls:
+            tokens = None
+            if trial.locus == "kernel":
+                try:
+                    data = (self.dataset.user_v2 if self.v2 else
+                            self.dataset.trial_data)(
+                        trial.trial_index, self.generator.run_id)
+                    tokens = read_backend_usage(
+                        self.kernel_url, f"{data.user_id}__{pipeline.method}"
+                    )["backend_llm_tokens"]
+                    trial.backend_llm_tokens = tokens
+                except Exception as e:
+                    logger.error("Trial %d: backend spend unknown: %s",
+                                 trial.trial_index, e)
+        self.spend.add(trial.trial_index,
+                       None if tokens is None else tokens.model_dump())
 
     def _embedder(self):
         """The pinned embedding model as ``embed(texts)`` for the probes'
@@ -1523,7 +1687,9 @@ class EvaluationOrchestrator:
             except requests.RequestException as e:
                 logger.warning("Trial %d: backend usage unavailable: %s",
                                trial_index, e)
+        notes = backend.pop("amem_notes", None)
         backend = {k: v or TokenUsage() for k, v in backend.items()}
+        backend["amem_notes"] = notes
         silent = history.extraction_failure(
             user, outcome, outcome.backend_extraction)
         wrote = self.control != "no_memory" and history.write_events(user)
@@ -1612,7 +1778,7 @@ class EvaluationOrchestrator:
             )
 
             trials: list[TrialResult] = []
-            for i in tqdm(range(self.trials), desc=f"Condition: {cond}"):
+            for i in tqdm(self._users(), desc=f"Condition: {cond}"):
                 result = self.run_single_trial(i, cond, pipeline)
                 trials.append(result)
 
@@ -1643,6 +1809,8 @@ class EvaluationOrchestrator:
             run_id=self._recorded_run_id(),
         )
         metadata.local_models = self._local_models(metadata.config_snapshot)
+        metadata.extractor = extractor_record(metadata.config_snapshot,
+                                              all_trials)
 
         experiment = ExperimentResults(
             experiment_metadata=metadata,
@@ -1685,7 +1853,7 @@ class EvaluationOrchestrator:
                 if not hasattr(self, "_trial_data_cache"):
                     self._trial_data_cache: dict = {}
 
-                for i in tqdm(range(self.trials), desc=f"Method: {method_name}"):
+                for i in tqdm(self._users(), desc=f"Method: {method_name}"):
                     if i not in self._trial_data_cache:
                         try:
                             self._trial_data_cache[i] = self.trial_data(i)
@@ -1711,12 +1879,26 @@ class EvaluationOrchestrator:
                 trials = self._run_loaded(pipeline, method_name)
             else:
                 # Single method — generate fresh data per trial
-                for i in tqdm(range(self.trials), desc=f"Method: {method_name}"):
+                if getattr(self, "backend_ledger", None):
+                    self.spend = cost.SpendCeiling(
+                        self.backend_ledger, self.backend_ceiling,
+                        self._recorded_run_id(), self.backend_priced_as)
+                spend = getattr(self, "spend", None)
+                for i in tqdm(self._users(), desc=f"Method: {method_name}"):
+                    if spend is not None and not spend.room():
+                        logger.error(
+                            "Stopped before user %d: $%.4f spent of the "
+                            "$%s ceiling", i,
+                            self.spend.before + self.spend.spent,
+                            self.backend_ceiling)
+                        break
                     result = self.run_single_trial(
                         i, method_name, pipeline,
                         method=method_name,
                     )
                     trials.append(result)
+                    if spend is not None:
+                        self._record_spend(result, pipeline)
 
             summary = self.writer.compute_summary_statistics(trials)
             condition_results.append(
@@ -1764,6 +1946,8 @@ class EvaluationOrchestrator:
                                      "runtime": cell.runtime_record()}
             cell.close()
         metadata.local_models = self._local_models(metadata.config_snapshot)
+        metadata.extractor = extractor_record(metadata.config_snapshot,
+                                              all_trials)
 
         experiment = ExperimentResults(
             experiment_metadata=metadata,
@@ -1822,6 +2006,8 @@ def main():
         )
     if args.provider:
         check_kernel_provider(kernel_url, args.provider)
+    if args.extractor:
+        check_extractor(kernel_url, args.extractor)
     langgraph = canonical_condition(args.method) in LANGGRAPH_CONDITIONS
     if langgraph:
         # No kernel runs during a LangGraph cell (Subtask 22, FC2).
@@ -1877,9 +2063,17 @@ def main():
         ablate=args.ablate,
         variants=args.variants,
         kernel_sessions=args.kernel_sessions == "on",
+        first_user=args.first_user,
+        backend_ledger=args.backend_ledger,
+        backend_ceiling=args.backend_ceiling,
+        backend_priced_as=args.backend_priced_as,
     )
 
     experiment = orchestrator.run()
+    if orchestrator.stopped_at_ceiling is True:
+        print(f"STOPPED AT THE CEILING: "
+              f"{json.dumps(orchestrator.spend.record())}")
+        raise SystemExit(STOPPED_AT_CEILING)
 
     # Legacy --condition path: print the original summary format
     if args.condition is not None:

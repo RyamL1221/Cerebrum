@@ -16,6 +16,7 @@ the records:
   outcomes and means, ``cross_user_rows_all_probes``,
   ``writes_without_row``, block size, the stress, flood and identity
   counts per trial, a cell's leak and missing rates);
+- ``task_values_in_block``, v1's task coverage (Subtask 20c);
 - the decision probe's scoring and its picks by option kind and
   letter (Amendment 10).
 Where two rules for one idea exist, both are here under distinct names
@@ -183,6 +184,39 @@ def by_user(trials: List[dict]) -> Dict[int, dict]:
 def block_text(probe: Optional[dict]) -> Optional[str]:
     """A probe's block text, or None."""
     return ((probe or {}).get("diagnostics") or {}).get("block_text")
+
+
+def _names(value: str, text: str) -> bool:
+    """Whether lowercased ``text`` names ``value``: at least 60% of its
+    words over three characters are in it (a value with none is matched
+    whole). The matcher of the recorded extraction check (Cerebrum
+    ``results/native_extraction_check/check.py``, AIOS
+    docs/NATIVE_USAGE.md)."""
+    words = [w for w in re.findall(r"[a-z0-9+#.]+", value.lower())
+             if len(w) > 3] or [value.lower()]
+    return sum(w in text for w in words) / len(words) >= 0.6
+
+
+def task_values(task: Optional[dict]) -> List[str]:
+    """A stored task context's values: the project, the experiment, and
+    each goal, blocker and next step."""
+    values: List[str] = []
+    for field in SyntheticTaskContext.model_fields:
+        value = (task or {}).get(field)
+        values += value if isinstance(value, list) else [value]
+    return [str(v) for v in values if v]
+
+
+def task_values_in_block(trial: dict) -> Optional[float]:
+    """A v1 trial's task coverage (AIOS Subtask 20c, docs/METRICS.md):
+    the share of its task context's values its injected block names
+    (:func:`_names`), ``profile_facts_in_block``'s counterpart for the
+    task. None without a block or a value."""
+    text = ((trial.get("injection_diagnostics") or {}).get("block_text"))
+    values = task_values(trial.get("synthetic_task_context"))
+    if text is None or not values:
+        return None
+    return sum(_names(v, text.lower()) for v in values) / len(values)
 
 
 def pass_rate(passed: int, n: int) -> dict:

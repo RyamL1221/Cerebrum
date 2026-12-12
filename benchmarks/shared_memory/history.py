@@ -539,9 +539,11 @@ class AgentManagedLocus:
                 total.completion_tokens += (
                     part.get("completion_tokens", 0) or 0)
                 total.total_tokens += part.get("total_tokens", 0) or 0
-                for model in part.get("models", []) or []:
-                    if model not in total.models:
-                        total.models.append(model)
+                for field in ("models", "served_models"):
+                    seen = getattr(total, field)
+                    for model in part.get(field, []) or []:
+                        if model not in seen:
+                            seen.append(model)
         return llm, embedding
 
     def finish_user(self) -> None:
