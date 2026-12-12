@@ -512,13 +512,40 @@ def reported(cell: Cell, trials: List[dict]) -> dict:
 
 
 def settings(meta: dict) -> dict:
-    """What a cell ran under, but for its extractor and its spend: the
-    kernel's memory settings, the run's and the decoding."""
+    """What a cell ran under, but for the extractor's model and API
+    version and its spend: the kernel's memory settings, the run's, every
+    decoding, and the local server with the assistant's and embedder's
+    digests."""
+    snapshot = meta.get("config_snapshot") or {}
+    local = meta.get("local_models") or {}
     run = {k: v for k, v in (meta.get("run_settings") or {}).items()
            if k not in ("backend_spend", "preflight")}
-    kernel = {k: v for k, v in (meta.get("config_snapshot") or {}).items()
-              if k != "backend_llm"}
-    return {"run": run, "kernel": kernel, "decoding": meta.get("decoding")}
+    kernel = {k: v for k, v in snapshot.items() if k != "backend_llm"}
+    return {"run": run, "kernel": kernel, "decoding": meta.get("decoding"),
+            "extractor": {k: (snapshot.get("backend_llm") or {}).get(k)
+                          for k in ("temperature", "seed")},
+            "ollama": local.get("ollama_version"),
+            "models": {name: entry.get("digest") for name, entry in
+                       (local.get("models") or {}).items()
+                       if entry.get("roles") != ["backend_llm"]}}
+
+
+def mismatch(mine: dict, base: dict) -> Optional[str]:
+    """Why two loaded cells cannot be compared: other settings, inputs or
+    library version. None when they can."""
+    ours, theirs = settings(mine["meta"]), settings(base["meta"])
+    differ = [key for key in ours if ours[key] != theirs[key]]
+    if differ:
+        return f"the settings differ ({', '.join(differ)})"
+    if [t.get("input_sha256") for t in mine["trials"]] != [
+            t.get("input_sha256") for t in base["trials"]]:
+        return "the inputs differ"
+    versions = {str(t.get("pipeline_version"))
+                for t in (*mine["trials"], *base["trials"])
+                if not t.get("failed")}
+    if len(versions) > 1:
+        return f"two library versions: {sorted(versions)}"
+    return None
 
 
 def compare(root: Path, window: str, extractors: Dict[str, str],
@@ -545,18 +572,10 @@ def compare(root: Path, window: str, extractors: Dict[str, str],
     for cell in cells(users):
         loaded = [load_cell(root, w, cell) for w in (window, "reference")]
         mine, base = (one["trials"] for one in loaded)
-        ran_under = [settings(one["meta"]) for one in loaded]
-        if ran_under[0] != ran_under[1]:
+        why = mismatch(*loaded)
+        if why:
             return {**out, "status": "undecided",
-                    "why": f"{cell.name}: the settings differ"}
-        if [t.get("input_sha256") for t in mine] != [
-                t.get("input_sha256") for t in base]:
-            return {**out, "status": "undecided",
-                    "why": f"{cell.name}: the inputs differ"}
-        versions = {t.get("pipeline_version") for t in (*mine, *base)}
-        if len(versions) != 1:
-            return {**out, "status": "undecided",
-                    "why": f"{cell.name}: library versions {versions}"}
+                    "why": f"{cell.name}: {why}"}
         out["lines"] += relative_lines(cell, mine, base, dataset)
         out["reported"][cell.name] = {"candidate": reported(cell, mine),
                                       "reference": reported(cell, base)}
@@ -697,12 +716,15 @@ def report(root: Path, extractors: Dict[str, str],
     """Every window's state, as ``{verdicts, spend, decision, text}``."""
     verdicts = {name: compare(root, name, extractors, users)
                 for name in CANDIDATES}
-    spend = {name: cost.ledger_usd(Path(root) / name / "spend.jsonl")
-             for name in WINDOWS}
-    text = ["EXTRACTOR TEST"]
-    for name, usd in spend.items():
-        text.append(f"spend {name}: ${usd:.4f} of "
-                    f"${WINDOWS[name].ceiling:.2f}")
+    spend, text = {}, ["EXTRACTOR TEST"]
+    for name, window in WINDOWS.items():
+        try:
+            spend[name] = cost.ledger_usd(Path(root) / name / "spend.jsonl")
+            text.append(f"spend {name}: ${spend[name]:.4f} of "
+                        f"${window.ceiling:.2f}")
+        except ValueError as e:  # reported, never a lost report
+            spend[name] = None
+            text.append(f"spend {name}: UNKNOWN ({e})")
     for name in CANDIDATES:
         found = verdicts[name]
         if not found["absolute"]["lines"]:
@@ -739,7 +761,9 @@ def cell_state(root: Path, window: str, cell: Cell,
     """``absent`` (no results file), ``complete`` (it can be read, its
     candidate's losses included), or why it cannot. The driver runs an
     absent cell, skips a complete one, and runs no other again by
-    itself: a second draw is the user's to allow."""
+    itself: a second draw is the user's to allow. A reference cell that
+    could not be compared with a candidate's is not complete either: it
+    is seen after the first one, not after all seven are paid for."""
     loaded = load_cell(root, window, cell)
     if loaded is None:
         return "absent"
@@ -747,17 +771,27 @@ def cell_state(root: Path, window: str, cell: Cell,
         or gaps(cell, loaded)
     if not problems and cell in CHECKS:
         problems = check_problems(cell, loaded["trials"])
+    if not problems and window == "reference":
+        for name in CANDIDATES:
+            other = load_cell(root, name, cell)
+            why = mismatch(loaded, other) if other else None
+            if why and len(other["trials"]) == cell.users:
+                problems.append(f"against {name}: {why}")
     return "; ".join(problems) or "complete"
 
 
 def check_problems(cell: Cell, trials: List[dict]) -> List[str]:
-    """Why a check cell stops the window: its one trial failed, or every
-    note A-MEM stored lacks what its LLM generates."""
+    """Why a check cell stops the window: its one trial failed, or
+    A-MEM's calls do not work (no note generated, or every call of one
+    kind failed). A single bad reply is the cells' to count."""
     if faults(trials):
         return [str(trials[0].get("error_message"))[:300]]
     if cell.backend == "amem":
         shares = amem_shares(trials)
-        if not shares["generated"] or shares["failed_calls"]:
+        if not shares["generated"] or any(
+                shares[f"{kind}_calls"]
+                and shares[f"{kind}_failed"] == shares[f"{kind}_calls"]
+                for kind in ("analysis", "evolution")):
             return [f"A-MEM's calls failed: {shares}"]
     return []
 
@@ -765,8 +799,7 @@ def check_problems(cell: Cell, trials: List[dict]) -> List[str]:
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("command", choices=(
-        "cells", "window", "cost", "gate", "state", "absolute", "report",
-        "commits"))
+        "cells", "window", "cost", "gate", "state", "absolute", "report"))
     parser.add_argument("--cell")
     parser.add_argument("--window", choices=sorted(WINDOWS))
     parser.add_argument("--root", type=Path)
@@ -786,8 +819,8 @@ def main(argv=None) -> int:
                         "state") \
             and not args.window:
         parser.error(f"{args.command} needs --window")
-    if args.command in ("gate", "absolute", "report", "state",
-                        "commits") and not args.root:
+    if args.command in ("gate", "absolute", "report", "state") \
+            and not args.root:
         parser.error(f"{args.command} needs --root")
 
     if args.command == "cells":
@@ -798,15 +831,6 @@ def main(argv=None) -> int:
         found = {c.name: c for c in window_cells(args.window, args.users)}
         print(cell_state(args.root, args.window, found[args.cell],
                          extractors[args.window]))
-    elif args.command == "commits":
-        # Each (harness, kernel) commit a cell of any window ran at.
-        seen = set()
-        for path in sorted(args.root.glob(f"*/*/results_{METHOD}.json")):
-            meta = json.loads(path.read_text())["experiment_metadata"]
-            seen.add((str(meta.get("git_commit")),
-                      str(meta.get("kernel_git_commit"))))
-        for pair in sorted(seen):
-            print(*pair)
     elif args.command == "window":
         window = WINDOWS[args.window]
         print(extractors[args.window], window.ceiling,

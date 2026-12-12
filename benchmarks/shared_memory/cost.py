@@ -149,6 +149,7 @@ class SpendCeiling:
                 "before_usd": round(self.before, 6),
                 "cell_usd": round(self.spent, 6),
                 "stopped": self.stopped, "halted": self.halted,
+                "unknown_spend": None in self.trials,
                 "priced_as": self.priced_as,
                 "prices_as_of": self.prices["as_of"]}
 

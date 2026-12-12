@@ -188,24 +188,38 @@ def block_text(probe: Optional[dict]) -> Optional[str]:
 
 # How a trial fails when its extractor's reply could not be used: v1's
 # empty write, Mem0's swallowed parse error (``mem0_errors.SWALLOWED``),
-# a Graphiti reply that is no JSON, or not its model's, after its
-# retries, and an A-MEM analysis that is JSON but no object.
-_EXTRACTOR_FAULTS = re.compile(
-    r"backend_extraction_failed: stored no rows"
-    r"|Error parsing extraction response"
-    r"|JSONDecodeError|Expecting value|Expecting property name"
+# or a backend's add that raised on the reply: no JSON, or not the shape
+# asked for. The same words from a list, a probe or the harness are not
+# the extractor's, nor is a call that failed (LiteLLM names itself and
+# Azure in its errors).
+_UNUSABLE_REPLY = (
+    r"JSONDecodeError|Expecting value|Expecting property name"
     r"|Expecting ',' delimiter|Expecting ':' delimiter|Extra data"
     r"|Unterminated string|Invalid control character|Invalid .?escape"
     r"|empty reply|validation errors? for"
-    r"|object has no attribute 'get'")
+    r"|'(?:list|str|int|float|bool)' object has no attribute 'get'"
+    r"|argument after \*\* must be a mapping"
+    r"|expected str instance, \w+ found")
+_EXTRACTOR_FAULTS = re.compile(
+    r"backend_extraction_failed: stored no rows"
+    r"|Error parsing extraction response"
+    r"|(?:Mem0|Graphiti|A-MEM) add failed: .*(?:" + _UNUSABLE_REPLY + ")",
+    re.DOTALL)
+_CALL_FAILED = re.compile(
+    r"litellm\.|[A-Z]\w+Exception|LLM extraction failed|ConnectionError"
+    r"|Timeout")
 
 
 def extractor_fault(trial: dict) -> bool:
     """Whether a failed trial failed on its extractor's reply (AIOS
     Subtask 20c, docs/FULL_GRID.md, "Decided", 3), not on a call that
-    never got one, the store, or the harness."""
-    return bool(trial.get("failed")) and bool(
-        _EXTRACTOR_FAULTS.search(trial.get("error_message") or ""))
+    never got one, the store, or the harness. v1's empty write cannot be
+    told from a create the kernel refused (BENCHMARK_V2.md, Amendment
+    9); the driver sets a cell with a failed call aside first."""
+    message = trial.get("error_message") or ""
+    return (bool(trial.get("failed"))
+            and bool(_EXTRACTOR_FAULTS.search(message))
+            and not _CALL_FAILED.search(message))
 
 
 def _names(value: str, text: str) -> bool:

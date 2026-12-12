@@ -399,27 +399,43 @@ def test_different_inputs_are_not_compared(tmp_path):
 @pytest.mark.parametrize("edit", [
     lambda m: m.update(run_settings={"kernel_sessions": False}),
     lambda m: m["config_snapshot"].update(max_injected_memories=5),
-    lambda m: m.update(decoding={"temperature": 1.0})])
+    lambda m: m.update(decoding={"temperature": 1.0}),
+    lambda m: m["config_snapshot"].update(backend_llm={"seed": 1}),
+    lambda m: m.update(local_models={"ollama_version": "0.41"}),
+    lambda m: m.update(local_models={"models": {
+        "ollama/qwen2.5:7b": {"roles": ["assistant"], "digest": "x"}}})])
 def test_cells_under_other_settings_are_not_compared(tmp_path, edit):
-    found = both(tmp_path, None, in_cell("v1_mem0", lambda t, m: edit(m)))
+    change = in_cell("v2_mem0", lambda t, m: edit(m))
+    found = both(tmp_path, None, change)
     assert found["status"] == "undecided" and "settings" in found["why"]
+    # Seen at the reference's first cell, not after its seventh.
+    assert "against nano: the settings differ" in x.cell_state(
+        tmp_path, "reference", x.cells(USERS)[0], EXTRACTORS["reference"])
 
 
 def test_the_extractor_and_the_spend_are_no_difference_in_settings(tmp_path):
     def own(cell, trials, meta):
         meta["run_settings"] = {"kernel_sessions": True,
                                 "backend_spend": {"cell_usd": len(trials)}}
-        meta["config_snapshot"]["backend_llm"] = {"model": "gpt-5.4-nano"}
+        meta["config_snapshot"]["backend_llm"] = {
+            "model": "gpt-5.4-nano", "api_version": "2024-10-21", "seed": 1}
+        meta["local_models"] = {"models": {"ollama/stub": {
+            "roles": ["backend_llm"], "digest": "a"}}}
 
     def base(cell, trials, meta):
         meta["run_settings"] = {"kernel_sessions": True}
-        meta["config_snapshot"]["backend_llm"] = {"model": "gpt-4o"}
+        meta["config_snapshot"]["backend_llm"] = {"model": "gpt-4o",
+                                                  "seed": 1}
 
     assert both(tmp_path, own, base)["status"] == "passed"
+    assert x.cell_state(tmp_path, "reference", x.cells(USERS)[0],
+                        EXTRACTORS["reference"]) == "complete"
 
 
 # -- trials the extractor failed ----------------------------------------------
 
+A_M = "writer_failed: task_agent in session 1: A-MEM add failed: "
+GRA = "writer_failed: task_agent in session 1: Graphiti add failed: "
 PARSE = ("writer_failed: profile_agent in session 2: ProviderError: Mem0 "
          "stored nothing after a failure it swallowed: Error parsing "
          "extraction response: Expecting value: line 1 column 1 (char 0)")
@@ -435,8 +451,23 @@ def fault(count, message=PARSE):
 @pytest.mark.parametrize("message, the_extractors", [
     (PARSE, True),
     ("backend_extraction_failed: stored no rows: task_agent", True),
-    ("writer_failed: ProviderError: Graphiti add failed: 3 validation "
-     "errors for ExtractedEdges", True),
+    (GRA + "ValidationError: 3 validation errors for ExtractedEdges", True),
+    (GRA + "JSONDecodeError: Expecting value: line 1 column 1", True),
+    (GRA + "TypeError: f() argument after ** must be a mapping, not list",
+     True),
+    (A_M + "AttributeError: 'list' object has no attribute 'get'", True),
+    (A_M + "TypeError: sequence item 0: expected str instance, dict found",
+     True),
+    # The same words from a call that failed, the store or the harness.
+    (GRA + "APIError: litellm.APIError: AzureException APIError - "
+     "Expecting value: line 1", False),
+    (GRA + "ServiceUnavailable: Neo4j", False),
+    (A_M + "AttributeError: 'NoneType' object has no attribute 'get'",
+     False),
+    ("RC1: consumer raised AttributeError: 'NoneType' object has no "
+     "attribute 'get'", False),
+    ("history: 2 validation errors for TrialResult", False),
+    ("history: LocusFailure: list: JSONDecodeError: Expecting value", False),
     ("writer_failed: ProviderError: Mem0 stored nothing after a failure it "
      "swallowed: LLM extraction failed: Connection error", False),
     ("backend_extraction_failed: no backend LLM calls recorded", False),
@@ -516,6 +547,15 @@ def test_a_check_stops_a_window_whose_calls_do_not_work(tmp_path):
     assert "Error parsing" in check(
         tmp_path, "mem0", failed=True, error_message=PARSE)
     assert check(tmp_path, "amem") == "complete"
+    # One bad reply is the cells' to count, not the check's.
+    assert check(tmp_path, "amem", amem_notes={
+        "notes": 18, "generated": 17, "analysis_calls": 18,
+        "analysis_failed": 1, "evolution_calls": 17,
+        "evolution_failed": 1}) == "complete"
+    assert "A-MEM's calls failed" in check(tmp_path, "amem", amem_notes={
+        "notes": 18, "generated": 18, "analysis_calls": 18,
+        "analysis_failed": 0, "evolution_calls": 17,
+        "evolution_failed": 17})
     assert "A-MEM's calls failed" in check(tmp_path, "amem", amem_notes={
         "notes": 18, "generated": 0, "analysis_calls": 18,
         "analysis_failed": 18, "evolution_calls": 17,
@@ -602,6 +642,14 @@ def test_a_nano_that_fails_a_relative_line_opens_mini_on_the_reference(
     assert compare(tmp_path, "mini")["status"] == "passed"
     assert x.report(tmp_path, EXTRACTORS, USERS)["decision"] == (
         "azure_openai/gpt-5.4-mini@2024-10-21 is the grid's extractor")
+
+
+def test_an_unknown_spend_is_reported_not_raised(tmp_path):
+    write(tmp_path, "nano")
+    (tmp_path / "nano" / "spend.jsonl").write_text('{"usd": null}\n')
+    found = x.report(tmp_path, EXTRACTORS, USERS)
+    assert found["spend"]["nano"] is None
+    assert "spend nano: UNKNOWN" in found["text"]
 
 
 def test_both_failed_keeps_gpt_4o(tmp_path):

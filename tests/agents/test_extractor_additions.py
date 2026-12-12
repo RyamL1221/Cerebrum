@@ -574,6 +574,7 @@ def test_a_trial_that_cannot_be_priced_stops_the_cell(tmp_path, v2_path):
 
 
 def failed_trial(o, index, message="Error parsing extraction response"):
+    # (a message of the extractor's: the cell goes on)
     trial = TrialResult(trial_index=index, condition="kernel_shared",
                         method="kernel_shared", failed=True,
                         error_message=message)
@@ -629,6 +630,7 @@ def test_a_failed_trial_that_reads_as_no_call_is_unknown(tmp_path, v2_path):
                           "backend_llm_tokens": TokenUsage()}):
         failed_trial(o, 0)
     assert ledger_lines(o.spend.path)[0]["usd"] is None
+    assert o.spend.record()["unknown_spend"] is True
     assert not o.spend.room()
 
 
