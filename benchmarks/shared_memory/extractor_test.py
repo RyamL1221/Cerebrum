@@ -532,8 +532,16 @@ def settings(meta: dict) -> dict:
 
 def mismatch(mine: dict, base: dict) -> Optional[str]:
     """Why two loaded cells cannot be compared: other settings, inputs or
-    library version. None when they can."""
+    library version. None when they can. A server version or digest one
+    of them could not read (``local_models.snapshot`` records the failure
+    and goes on) is no difference: the driver holds both fixed from the
+    test's first cell."""
     ours, theirs = settings(mine["meta"]), settings(base["meta"])
+    if None in (ours["ollama"], theirs["ollama"]):
+        ours["ollama"] = theirs["ollama"] = None
+    for name in set(ours["models"]) | set(theirs["models"]):
+        if None in (ours["models"].get(name), theirs["models"].get(name)):
+            ours["models"][name] = theirs["models"][name] = None
     differ = [key for key in ours if ours[key] != theirs[key]]
     if differ:
         return f"the settings differ ({', '.join(differ)})"

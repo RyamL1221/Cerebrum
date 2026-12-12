@@ -400,10 +400,7 @@ def test_different_inputs_are_not_compared(tmp_path):
     lambda m: m.update(run_settings={"kernel_sessions": False}),
     lambda m: m["config_snapshot"].update(max_injected_memories=5),
     lambda m: m.update(decoding={"temperature": 1.0}),
-    lambda m: m["config_snapshot"].update(backend_llm={"seed": 1}),
-    lambda m: m.update(local_models={"ollama_version": "0.41"}),
-    lambda m: m.update(local_models={"models": {
-        "ollama/qwen2.5:7b": {"roles": ["assistant"], "digest": "x"}}})])
+    lambda m: m["config_snapshot"].update(backend_llm={"seed": 1})])
 def test_cells_under_other_settings_are_not_compared(tmp_path, edit):
     change = in_cell("v2_mem0", lambda t, m: edit(m))
     found = both(tmp_path, None, change)
@@ -411,6 +408,28 @@ def test_cells_under_other_settings_are_not_compared(tmp_path, edit):
     # Seen at the reference's first cell, not after its seventh.
     assert "against nano: the settings differ" in x.cell_state(
         tmp_path, "reference", x.cells(USERS)[0], EXTRACTORS["reference"])
+
+
+def test_a_server_that_did_not_answer_is_no_difference(tmp_path):
+    """One slow reply when a cell's file was written: the candidate's
+    cell is complete, so the reference must be comparable with it."""
+    def served(version, digest):
+        return lambda t, m: m.update(local_models={
+            "ollama_version": version, "models": {"ollama/qwen2.5:7b": {
+                "roles": ["assistant"], "digest": digest}}})
+
+    reference = in_cell("v2_mem0", served("0.40.16", "a"))
+    assert both(tmp_path, in_cell("v2_mem0", served(None, None)),
+                reference)["status"] == "passed"
+    assert x.cell_state(tmp_path, "reference", x.cells(USERS)[0],
+                        EXTRACTORS["reference"]) == "complete"
+    for name, other in (("b", ("0.41", "a")), ("c", ("0.40.16", "z"))):
+        found = both(tmp_path / name, in_cell("v2_mem0", served(*other)),
+                     reference)
+        assert found["status"] == "undecided"
+        assert "against nano: the settings differ" in x.cell_state(
+            tmp_path / name, "reference", x.cells(USERS)[0],
+            EXTRACTORS["reference"])
 
 
 def test_the_extractor_and_the_spend_are_no_difference_in_settings(tmp_path):
