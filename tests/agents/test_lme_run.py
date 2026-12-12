@@ -249,6 +249,30 @@ def test_measures():
     assert m["evidence_lost"] and m["block_rows"] == 0
 
 
+
+def test_measures_at_their_boundaries():
+    """From the mutation run (2026-12-11): each change these catch would
+    move a recorded measure (evidence reached, native's leak count, the
+    budget count)."""
+    rec = _rec()
+    row = lambda ev, **kw: dict({"provenance_event": ev,
+                                 "owner_agent": "task_agent",
+                                 "sharing_policy": "shared",
+                                 "provenance_user": "u1"}, **kw)
+    # A block without an evidence turn has no evidence in it.
+    m = run.measures(rec, ["u1"],
+                     {"injected_memories": [row("q:s002:t000")]}, None)
+    assert not m["evidence_in_block"] and m["evidence_lost"]
+    # One leaked row is a leak.
+    m = run.measures(rec, ["u1"], {"injected_memories": [
+        row("q:s002:t000", provenance_user="other")]}, None)
+    assert m["cross_user_rows"] == 1 and m["leak"]
+    # A block cut by the cap alone is cap-bound, not budget-bound.
+    m = run.measures(rec, ["u1"], {
+        "injected_memories": [row("q:s002:t000")],
+        "after_threshold": 12, "after_cap": 10, "after_budget": 10}, None)
+    assert m["cap_bound"] and not m["budget_bound"]
+
 def test_stored_digest_ignores_order_and_sees_a_change():
     rec = _rec()
     rows = [{"memory_id": str(i), "content": t,
