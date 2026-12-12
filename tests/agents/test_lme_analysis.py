@@ -11,7 +11,7 @@ from benchmarks.shared_memory import lme_schedule
 
 
 @pytest.mark.parametrize("b,c", [(9, 1), (12, 3), (15, 5), (10, 10),
-                                 (3, 0), (0, 4), (21, 9)])
+                                 (3, 0), (0, 4), (21, 9), (10, 3)])
 def test_the_interval_agrees_with_the_exact_mcnemar_test(b, c):
     lo, hi = la.exact_interval(b, c, 210)
     p = binomtest(b, b + c, 0.5).pvalue
@@ -216,7 +216,8 @@ def test_labels_are_read_from_several_files(tmp_path):
 
 def test_agreement_is_pooled_over_the_distinct_answers():
     primary = {"a": {"label": True}, "b": {"label": False},
-               "c": {"label": True}, "d": {"label": False}}
+               "c": {"label": True}, "d": {"label": False},
+               "f": {"label": True}}
     other = {"a": {"label": True}, "b": {"label": True},
              "c": {"label": True}, "d": {"label": False},
              "e": {"label": True}}
@@ -298,3 +299,48 @@ def test_the_command_line_has_no_power_command():
     2026-12-11): the power is the function `power`, not a command."""
     with pytest.raises(SystemExit):
         la.main(["power"])
+
+
+# --- from the mutation run (2026-12-11) ------------------------------------
+# Each test below fails on a change that, re-run on the recorded cells
+# and labels, would move a reported number or outcome.
+
+def test_no_discordant_h0_question_satisfies_clause_a():
+    """Every recorded H = 0 comparison had b = c = 0: the interval is
+    [0, 0], which includes 0 (a strict test would turn the 240's
+    SUPPORTED into NOT SUPPORTED)."""
+    out = la.rule(*_world(h0_disc=(0, 0)))
+    assert out["h0"]["lo"] == out["h0"]["hi"] == 0
+    assert out["clauses"]["a"] and out["outcome"] == "SUPPORTED"
+
+
+def test_the_wilson_and_paired_t_intervals():
+    assert la.wilson(5, 10) == pytest.approx((0.2366, 0.7634), abs=1e-4)
+    out = la.paired_t([0, 0, 1, 1])  # the sample standard deviation
+    assert (out["lo"], out["hi"]) == pytest.approx((-0.41870, 1.41870),
+                                                   abs=1e-4)
+
+
+def test_the_reported_tables():
+    cells, labels = _world()
+    for r in cells["kernel_h0"]["results"]:
+        r["measures"].update(tokens_estimated=100, prompt_tokens=500)
+    labels["native_h0"] = {t: False for t in labels["kernel_h0"]}
+    out = la.reported(cells, labels, {})
+    ms = out["by_type_h2"]["multi-session"]  # kernel - replicated
+    assert (ms["b"], ms["c"]) == (20, 2)
+    ev = out["by_evidence"]["kernel_h0"]
+    assert set(ev) == {"in_block"} and ev["in_block"]["n"] == 210
+    knm = out["kernel_minus_native_h0"]  # kernel - native
+    assert knm["c"] == 0 and knm["b"] == sum(labels["kernel_h0"].values())
+    assert out["blocks"]["kernel_h0"]["tokens_mean"] == 100
+
+
+def test_each_types_accuracy_is_over_that_types_questions():
+    body = _cell("kernel", 0, {0: True, 1: False, 2: True})
+    body["results"][2]["question_type"] = "knowledge-update"
+    acc = la.reported({"kernel_h0": body},
+                      {"kernel_h0": {0: True, 1: False, 2: True}},
+                      {})["accuracy"]["kernel_h0"]
+    assert acc["multi-session"]["acc"] == 0.5
+    assert acc["knowledge-update"]["acc"] == 1.0

@@ -152,6 +152,19 @@ def test_judging_needs_the_users_approval(monkeypatch, tmp_path):
         lj.main(["judge", "--cells", str(cell), "--out",
                  str(tmp_path / "l.jsonl")])
     assert stop.value.code == 3
+    # FC12 too: the driver prints its cost and relies on this refusal.
+    monkeypatch.setattr(lj, "fc12", lambda *a, **k: pytest.fail(
+        "fc12 ran without approval"))
+    with pytest.raises(SystemExit) as stop:
+        lj.main(["fc12", "--cells", str(cell), "--out",
+                 str(tmp_path / "fc12")])
+    assert stop.value.code == 3
+
+
+def test_each_judges_bound_is_its_own():
+    """The bound the user approves a window on (the mutation run)."""
+    assert (lj.cost("primary", 1000), lj.cost("gpt54", 1000),
+            lj.cost("claude", 1000)) == (1.4, 4.6, 0.9)
 
 
 class _Batch:
@@ -275,3 +288,20 @@ def test_fc12_collects_a_given_batch_and_reuses_saved_labels(tmp_path):
                      client_factory=lambda: client, poll_seconds=0,
                      claude_batch="msgbatch_x")
     assert report["pass"] and len(calls) == 4 and not creates
+
+
+def test_fc12_calls_each_kernel_judge_on_its_items_only(tmp_path):
+    """FC12's approval is for FC12_ITEMS calls per judge, whatever the
+    cell holds (the mutation run)."""
+    items = lj.items_of([_cell([("q1", "a"), ("q2", "b"), ("q1", "c")])],
+                        _records())
+    assert len(items) > lj.FC12_ITEMS
+    calls = []
+
+    def chat(*a, **k):
+        calls.append(1)
+        return _chat(lj.PRIMARY_SNAPSHOT)(*a, **k)
+
+    lj.fc12(items, tmp_path, "u", chat=chat,
+            client_factory=lambda: _ClaudeClient(), poll_seconds=0)
+    assert len(calls) == 2 * lj.FC12_ITEMS
