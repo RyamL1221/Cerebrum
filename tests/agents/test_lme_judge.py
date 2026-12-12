@@ -1,6 +1,7 @@
 """LongMemEval's answer check (NeurIPS Subtask 21, decision 15, FC12):
 their prompt byte for byte, their parse, one label per distinct
 answer, the kernel route's call and its refusals."""
+import hashlib
 import importlib.util
 import json
 import sys
@@ -87,6 +88,14 @@ def test_one_item_per_distinct_answer():
     assert item["prompt"] == lj.prompt_for(lme.KU, "Q2?", "A2", "b")
 
 
+
+def test_an_items_key_is_the_recorded_labels_key():
+    """The analysis reads the recorded labels by this key. Without the
+    separator it finds none of them, and every rule, at 210 and at 240,
+    reads NOT SUPPORTED on n = 0 (the mutation run's fact-check)."""
+    assert lj.item_key("q1", "a") == hashlib.sha256(b"q1\x00a").hexdigest()
+
+
 def test_the_kernel_route(tmp_path):
     calls = []
 
@@ -137,8 +146,9 @@ def test_a_failed_call_leaves_the_item_unlabelled(tmp_path):
 
 
 def test_judging_needs_the_users_approval(monkeypatch, tmp_path):
-    """Standing rule 7 (DEV_STATUS rule 8): no paid judge call without the user's yes for
-    the window (JUDGE_SPEND_APPROVED=1); ``cost`` makes no call."""
+    """Standing rule 7 (DEV_STATUS rule 8): no paid judge call without
+    the user's yes for the window (JUDGE_SPEND_APPROVED=1); ``cost``
+    makes no call."""
     monkeypatch.delenv("JUDGE_SPEND_APPROVED", raising=False)
     monkeypatch.setattr(lj, "judge_kernel", lambda *a, **k: pytest.fail(
         "a judge ran without approval"))
