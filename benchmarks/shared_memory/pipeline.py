@@ -858,11 +858,14 @@ class MethodPipeline:
 
     def __init__(self, method: str, top_k: int = 3,
                  assistant_llms: list | None = None,
-                 kernel_sessions: bool = True):
+                 kernel_sessions: bool = True,
+                 native_k: int = V2_NATIVE_K):
         self.method = canonical_condition(method)
         self.top_k = top_k
         self.assistant_llms = assistant_llms
         self.kernel_sessions = kernel_sessions
+        # A native v2 consumer's k (Amendment 7's cell runs 30).
+        self.native_k = native_k
         # Long-lived native and replicated agents, built on the first
         # trial that needs them.
         self._native_agents: tuple | None = None
@@ -1039,7 +1042,7 @@ class MethodPipeline:
             settings = replace(
                 native_backends.NativeSettings.from_kernel_config(
                     kernel_config),
-                k=V2_NATIVE_K)
+                k=self.native_k)
             make = lambda: NativeMemory(backend, settings)  # noqa: E731
             classes = (NativeProfileAgent, NativeTaskAgent,
                        NativeCalendarAgent, NativeAssistantAgent)

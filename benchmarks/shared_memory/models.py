@@ -127,6 +127,9 @@ class JudgeScores(BaseModel):
     # model, when it was made (UTC ISO), and its tokens
     # (``prompt_tokens`` / ``completion_tokens``).
     model: Optional[str] = None
+    # The model the reply names: on Azure the snapshot behind the
+    # deployment (AIOS Subtask 23a). None in older records.
+    served_model: Optional[str] = None
     judged_at: Optional[str] = None
     token_usage: Optional[Dict[str, Any]] = None
     # A batched call (the second judge): its batch and when the batch
@@ -631,6 +634,10 @@ class TrialResult(BaseModel):
     faulty_agent: Optional[str] = None
     fault_victim: Optional[str] = None
     stress: Optional[Dict[str, Any]] = None
+    # The machine over the trial (``machine.Watch``; AIOS Subtask 23a,
+    # known issue 62): the power source and the lid at its start and end,
+    # and the seconds the system slept. None in older files.
+    machine: Optional[Dict[str, Any]] = None
     failed: bool = False
     error_message: Optional[str] = None
 
@@ -795,6 +802,11 @@ class ExperimentMetadata(BaseModel):
     # (``run_evaluation.extractor_record``). Set by the orchestrator;
     # None in older files.
     extractor: Optional[dict] = None
+    # The models that answered the run's own chat calls (the assistant's
+    # and a v1 writer's), by the model asked: ``{"azure/gpt-4o":
+    # {"gpt-4o-2024-11-20": 900}}`` (``communication.served_models``;
+    # AIOS Subtask 23a). None in older files.
+    served_models: Optional[Dict[str, Dict[str, int]]] = None
 
 
 class ConditionResults(BaseModel):

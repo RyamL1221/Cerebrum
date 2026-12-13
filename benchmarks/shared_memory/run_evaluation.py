@@ -82,11 +82,12 @@ from benchmarks.shared_memory.dataset import (
 from benchmarks.shared_memory import ablation as ablation_switches
 from benchmarks.shared_memory import cost
 from benchmarks.shared_memory.metrics import extractor_fault
-from benchmarks.shared_memory import local_models
+from benchmarks.shared_memory import local_models, machine
 from benchmarks.shared_memory import stress
 from benchmarks.shared_memory import history
 from benchmarks.shared_memory import judge_free as judge_free_measures
 from benchmarks.shared_memory.pipeline import (
+    V2_NATIVE_K,
     AgentPipeline,
     MethodPipeline,
     extraction_failure,
@@ -108,7 +109,7 @@ from benchmarks.shared_memory.pilot_schedule import Schedule
 from benchmarks.shared_memory.results import ResultsWriter
 from benchmarks.shared_memory.synth import SyntheticDataGenerator
 from cerebrum.config.config_manager import config
-from cerebrum.utils import amem, redact
+from cerebrum.utils import amem, communication, redact
 
 logger = logging.getLogger(__name__)
 
@@ -652,6 +653,41 @@ def build_arg_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--ledger-scope",
+        choices=("backend", "all"),
+        default="backend",
+        help=(
+            "What the ledger counts: the memory backend's own LLM calls, "
+            "or everything a trial spends (the full grid)."
+        ),
+    )
+    parser.add_argument(
+        "--ledger-estimate",
+        type=float,
+        default=None,
+        help=(
+            "Book a trial whose spend cannot be read at this many USD, "
+            "marked unpriced (--ledger-scope all)."
+        ),
+    )
+    parser.add_argument(
+        "--halt-on-failure",
+        action="store_true",
+        help=(
+            "Stop at the first failed trial (exit status "
+            f"{STOPPED_AT_FAILURE}); the finished trials are written."
+        ),
+    )
+    parser.add_argument(
+        "--native-k",
+        type=int,
+        default=None,
+        help=(
+            "A native v2 consumer's k (default 10, Amendment 6; the "
+            "grid's sensitivity cell runs 30, Amendment 7)."
+        ),
+    )
+    parser.add_argument(
         "--temperature",
         type=float,
         default=DEFAULT_TEMPERATURE,
@@ -893,6 +929,10 @@ class EvaluationOrchestrator:
         backend_ledger: str | None = None,
         backend_ceiling: float | None = None,
         backend_priced_as: str | None = None,
+        ledger_scope: str = "backend",
+        ledger_estimate: float | None = None,
+        halt_on_failure: bool = False,
+        native_k: int | None = None,
     ):
         # Subtask 19: every user's variants fixed (--variants), H their
         # number.
@@ -1035,6 +1075,17 @@ class EvaluationOrchestrator:
         self.backend_ledger = backend_ledger
         self.backend_ceiling = backend_ceiling
         self.backend_priced_as = backend_priced_as
+        self.ledger_scope = ledger_scope
+        self.ledger_estimate = ledger_estimate
+        # The full grid (AIOS Subtask 23a): a cell stops at its first
+        # failed trial, since it is then not complete.
+        self.halt_on_failure = halt_on_failure
+        self.halted = None
+        if native_k is not None and not (
+                self.v2 and locus_of(canonical_condition(method))
+                == "native"):
+            raise ValueError("--native-k is a native v2 cell's")
+        self.native_k = native_k
         self.spend = None
         self.output_dir = output_dir
         self.write_csv = write_csv
@@ -1476,8 +1527,13 @@ class EvaluationOrchestrator:
                               "count": getattr(self, "trials", None)}}
         if getattr(self, "spend", None) is not None:
             sessions["backend_spend"] = self.spend.record()
+        if getattr(self, "halted", None):
+            sessions["halted"] = self.halted
         if not getattr(self, "v2", False):
             return sessions
+        if locus_of(getattr(self, "method", "") or "") == "native":
+            sessions["native_k"] = getattr(self, "native_k", None) \
+                or V2_NATIVE_K
         return {**sessions, "benchmark": "v2", "control": self.control,
                 "ablation": getattr(self, "ablation", {}),
                 "recency": self.recency, "preflight": self.preflight,
@@ -1526,7 +1582,7 @@ class EvaluationOrchestrator:
         with ThreadPoolExecutor(max_workers=self.load) as pool:
             futures = [
                 pool.submit(contextvars.copy_context().run,
-                            self.run_single_trial, i, method_name,
+                            self._run_trial, i, method_name,
                             pipeline, method=method_name)
                 for i in self._users()
             ]
@@ -1542,7 +1598,34 @@ class EvaluationOrchestrator:
         spend = getattr(self, "spend", None)
         return spend is not None and spend.stopped
 
+    def _open_ledger(self) -> cost.SpendCeiling:
+        return cost.SpendCeiling(
+            self.backend_ledger, self.backend_ceiling,
+            self._recorded_run_id(), self.backend_priced_as,
+            getattr(self, "ledger_estimate", None))
+
+    def _run_trial(self, index: int, name: str, pipeline,
+                   **kwargs) -> TrialResult:
+        """``run_single_trial`` with the machine watched over it."""
+        watch = machine.Watch()
+        trial = self.run_single_trial(index, name, pipeline, **kwargs)
+        trial.machine = watch.stop()
+        return trial
+
     def _record_spend(self, trial: TrialResult, pipeline) -> None:
+        if getattr(self, "ledger_scope", "backend") == "all":
+            self._record_all(trial, pipeline)
+        else:
+            self._record_backend(trial, pipeline)
+
+    def _record_all(self, trial: TrialResult, pipeline) -> None:
+        """Add everything a trial spent to the ledger. What a failed
+        trial spent is not all in its record: it is booked at the cell's
+        rate."""
+        self.spend.add_trial(trial.trial_index, None if trial.failed
+                             else trial.model_dump(mode="json"))
+
+    def _record_backend(self, trial: TrialResult, pipeline) -> None:
         """Add a trial's backend usage to the ledger. A failed trial may
         have made calls nobody read: in the kernel locus they are read
         now. Usage that cannot be read is unknown, not $0, and so is a
@@ -1860,6 +1943,8 @@ class EvaluationOrchestrator:
             pipeline = MethodPipeline(
                 method=method_name, assistant_llms=self.assistant_llms,
                 kernel_sessions=getattr(self, "kernel_sessions", True),
+                **({"native_k": self.native_k}
+                   if getattr(self, "native_k", None) else {}),
             )
             logger.info("Running method '%s'.", method_name)
 
@@ -1900,9 +1985,7 @@ class EvaluationOrchestrator:
             else:
                 # Single method — generate fresh data per trial
                 if getattr(self, "backend_ledger", None):
-                    self.spend = cost.SpendCeiling(
-                        self.backend_ledger, self.backend_ceiling,
-                        self._recorded_run_id(), self.backend_priced_as)
+                    self.spend = self._open_ledger()
                 spend = getattr(self, "spend", None)
                 for i in tqdm(self._users(), desc=f"Method: {method_name}"):
                     if spend is not None and not spend.room():
@@ -1912,13 +1995,19 @@ class EvaluationOrchestrator:
                             self.backend_ceiling,
                             spend.halted or "another user could pass it")
                         break
-                    result = self.run_single_trial(
+                    result = self._run_trial(
                         i, method_name, pipeline,
                         method=method_name,
                     )
                     trials.append(result)
                     if spend is not None:
                         self._record_spend(result, pipeline)
+                    if result.failed and getattr(self, "halt_on_failure",
+                                                 False):
+                        self.halted = (f"user {i} failed: "
+                                       f"{result.error_message}"[:300])
+                        logger.error("Stopped: %s", self.halted)
+                        break
 
             summary = self.writer.compute_summary_statistics(trials)
             condition_results.append(
@@ -1968,6 +2057,7 @@ class EvaluationOrchestrator:
         metadata.local_models = self._local_models(metadata.config_snapshot)
         metadata.extractor = extractor_record(metadata.config_snapshot,
                                               all_trials)
+        metadata.served_models = communication.served_models()
 
         experiment = ExperimentResults(
             experiment_metadata=metadata,
@@ -2087,6 +2177,10 @@ def main():
         backend_ledger=args.backend_ledger,
         backend_ceiling=args.backend_ceiling,
         backend_priced_as=args.backend_priced_as,
+        ledger_scope=args.ledger_scope,
+        ledger_estimate=args.ledger_estimate,
+        halt_on_failure=args.halt_on_failure,
+        native_k=args.native_k,
     )
 
     experiment = orchestrator.run()
@@ -2097,6 +2191,10 @@ def main():
     spend = getattr(orchestrator, "spend", None)
     if isinstance(spend, cost.SpendCeiling) and spend.halted:
         print(f"STOPPED AT A FAILED TRIAL: {json.dumps(spend.record())}")
+        raise SystemExit(STOPPED_AT_FAILURE)
+    halted = getattr(orchestrator, "halted", None)
+    if isinstance(halted, str):
+        print(f"STOPPED AT A FAILED TRIAL: {halted}")
         raise SystemExit(STOPPED_AT_FAILURE)
 
     # Legacy --condition path: print the original summary format

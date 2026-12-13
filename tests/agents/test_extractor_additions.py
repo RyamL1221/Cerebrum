@@ -32,8 +32,8 @@ def orchestrator(tmp_path, dataset, **kwargs):
         gen.return_value.run_id = "r1"
         return run_evaluation.EvaluationOrchestrator(
             output_dir=str(tmp_path / "out"), write_csv=False,
-            condition=None, method="kernel_shared", dataset=dataset,
-            judge=False, **kwargs)
+            condition=None, method=kwargs.pop("method", "kernel_shared"),
+            dataset=dataset, judge=False, **kwargs)
 
 
 # -- a range of users ---------------------------------------------------------

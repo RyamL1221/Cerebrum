@@ -1,5 +1,6 @@
 import contextlib
 import contextvars
+from collections import Counter
 
 from pydantic import BaseModel, Field
 from typing_extensions import Literal
@@ -99,6 +100,32 @@ def close_kernel_session(session_token: str,
                      {"session_token": session_token}).get("closed"))
 
 
+# The models that answered this process's chat requests: {(the model
+# asked, as ``backend/name``; the name in the reply): calls}. A
+# deployment's name does not say which snapshot it serves (AIOS Subtask
+# 23a).
+SERVED: "Counter[tuple]" = Counter()
+
+
+def _note_served(query: Query, result) -> None:
+    llms = getattr(query, "llms", None)
+    if query.query_class != "llm" or not llms \
+            or not isinstance(result, dict):
+        return
+    entry = llms[0]
+    asked = "/".join(str(entry[key]) for key in ("backend", "name")
+                     if entry.get(key))
+    SERVED[(asked, str(result.get("served_model") or "not named"))] += 1
+
+
+def served_models() -> dict:
+    """``SERVED`` as ``{asked: {served: calls}}``."""
+    out: dict = {}
+    for (asked, served), calls in sorted(SERVED.items()):
+        out.setdefault(asked, {})[served] = calls
+    return out
+
+
 def send_request(agent_name: str, query: Query, base_url: str = aios_kernel_url):
     """
     Send a query to the AIOS kernel on behalf of an agent.
@@ -121,5 +148,6 @@ def send_request(agent_name: str, query: Query, base_url: str = aios_kernel_url)
     if session_token:
         body['session_token'] = session_token
     result = post(base_url, "/query", body)
+    _note_served(query, result)
 
     return result

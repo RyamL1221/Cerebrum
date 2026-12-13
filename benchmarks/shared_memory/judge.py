@@ -387,6 +387,7 @@ class LLMJudge:
 
             raw = llm_response["response"]["response_message"]
             call["token_usage"] = _usage_of(llm_response.get("token_usage"))
+            call["served_model"] = llm_response.get("served_model")
             logger.debug("Judge raw response_message: %r", raw)
             if raw is None:
                 # Fallback: retry with plain llm_chat (kernel may not support
@@ -404,6 +405,7 @@ class LLMJudge:
                 raw = llm_response["response"]["response_message"]
                 call["token_usage"] = _usage_of(
                     llm_response.get("token_usage"))
+                call["served_model"] = llm_response.get("served_model")
                 if raw is None:
                     logger.warning(
                         "Judge LLM returned None response_message on fallback — "
@@ -493,6 +495,7 @@ class ClaudeJudge:
         usage = getattr(message, "usage", None)
         return parse_judge_reply(text or None).model_copy(update={
             "model": f"anthropic/{message.model}",
+            "served_model": message.model,
             "token_usage": {
                 "prompt_tokens": getattr(usage, "input_tokens", None),
                 "completion_tokens": getattr(usage, "output_tokens", None),
@@ -820,6 +823,7 @@ def judgment(repeat: int, scores: JudgeScores, attempts: int,
             for d in DIMENSIONS},
         "attempts": attempts,
         "model": scores.model,
+        "served_model": scores.served_model,
         "judged_at": scores.judged_at,
         "submitted_at": scores.submitted_at,
         "batch_id": scores.batch_id,

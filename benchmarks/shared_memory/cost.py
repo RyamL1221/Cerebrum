@@ -98,9 +98,13 @@ class SpendCeiling:
     that model's (a dry run's stub, as the model it stands for)."""
 
     def __init__(self, path: str, ceiling: Optional[float], run_id: str,
-                 priced_as: Optional[str] = None):
+                 priced_as: Optional[str] = None,
+                 estimate: Optional[float] = None):
         self.path, self.ceiling, self.run_id = Path(path), ceiling, run_id
         self.priced_as = priced_as
+        # What a trial of unknown spend is booked at (the grid's cells,
+        # AIOS Subtask 23a); None: it is unknown, and stops the cell.
+        self.estimate = estimate
         self.prices = load_prices()
         self.before = ledger_usd(self.path)
         self.trials: List[Optional[float]] = []
@@ -131,17 +135,41 @@ class SpendCeiling:
             else usage, self.prices)
         self.trials.append(usd)
         usage = usage or {}
+        self._append({
+            "trial_index": trial_index, "usd": usd,
+            "priced": usd is not None,
+            **{key: usage.get(key) for key in (
+                "calls", "prompt_tokens", "completion_tokens", "models",
+                "served_models")}})
+
+    def _append(self, fields: dict) -> None:
         line = {"at": datetime.now(timezone.utc).isoformat(),
-                "run_id": self.run_id, "trial_index": trial_index,
-                "usd": usd, "priced": usd is not None,
-                **{key: usage.get(key) for key in (
-                    "calls", "prompt_tokens", "completion_tokens",
-                    "models", "served_models")}}
+                "run_id": self.run_id, **fields}
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with open(self.path, "a") as handle:
             handle.write(json.dumps(line) + "\n")
             handle.flush()
             os.fsync(handle.fileno())
+
+    def add_trial(self, trial_index: int, trial: Optional[dict]) -> None:
+        """Record everything a trial spent: the assistant, the writers,
+        the backend and the embeddings (``trial_cost``). None, or a part
+        with no known price, is booked at ``estimate``."""
+        usd = None
+        if trial is not None:
+            if self.priced_as:
+                trial = {**trial, **{
+                    field: {**(trial.get(field) or {}), "models": [
+                        self.priced_as]}
+                    for field in TOKEN_FIELDS if field != "embedding_tokens"
+                    and (trial.get(field) or {}).get("calls")}}
+            usd = trial_cost(trial, self.prices)["total_usd"]
+        priced = usd is not None
+        usd = self.estimate if usd is None else usd
+        self.trials.append(usd)
+        self._append({
+            "trial_index": trial_index, "usd": usd, "priced": priced,
+            **{field: (trial or {}).get(field) for field in TOKEN_FIELDS}})
 
     def record(self) -> dict:
         """What the results file records."""
