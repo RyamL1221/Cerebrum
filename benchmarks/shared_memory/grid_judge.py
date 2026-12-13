@@ -256,6 +256,9 @@ class Window:
             self.record["opened_at"] = self.clock().isoformat()
             self.save()
         files = _files(self.folder, PRIMARY)
+        for path in files:
+            self.same_model([r for r in done_judgments(path).values()
+                             if not r.get("failed")])
         for path, todo in zip(files, (self.anchor_set, self.answers,
                                       self.anchor_set)):
             for start in range(0, len(todo), CHUNK):
@@ -274,9 +277,7 @@ class Window:
                 judge(left, PRIMARY, 1, path, workers=WORKERS)
                 rows = done_judgments(path)
                 # Now, not once 13,500 more are paid for.
-                grid_analysis.check_served(
-                    PRIMARY, [rows[i["item_id"], 1] for i in left],
-                    self.snapshots[PRIMARY])
+                self.same_model([rows[i["item_id"], 1] for i in left])
                 failed = [i["item_id"] for i in left
                           if rows[i["item_id"], 1].get("failed")]
                 if len(failed) == len(left) > 1:
@@ -284,6 +285,19 @@ class Window:
                                 f"{failed[:3]}")
         self.in_time()
         self.close_pass(files)
+
+    def same_model(self, rows: List[dict]) -> None:
+        """Every row is the registered model's, or the window is spoiled:
+        its other rows would be paid for and never used."""
+        if not rows:
+            return
+        try:
+            grid_analysis.check_served(PRIMARY, rows,
+                                       self.snapshots[PRIMARY])
+        except Unfit as e:
+            self.record["problems"] = [str(e)]
+            self.save()
+            raise Unfit(f"{e}: judge again whole, in a new window")
 
     def close_pass(self, files: List[Path]) -> None:
         """Every answer scored by the registered model, and the anchors'

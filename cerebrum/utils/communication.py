@@ -108,9 +108,16 @@ SERVED: "Counter[tuple]" = Counter()
 
 
 def _note_served(query: Query, result) -> None:
+    """Count the model a chat reply names. A call that failed was answered
+    by none: it is not counted. A good reply that names none is."""
     llms = getattr(query, "llms", None)
     if query.query_class != "llm" or not llms \
             or not isinstance(result, dict):
+        return
+    response = result.get("response")
+    if isinstance(response, dict) and (
+            response.get("error")
+            or (response.get("status_code") or 200) >= 400):
         return
     entry = llms[0]
     asked = "/".join(str(entry[key]) for key in ("backend", "name")

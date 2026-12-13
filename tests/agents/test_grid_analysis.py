@@ -543,6 +543,24 @@ def test_another_snapshot_is_seen_at_the_first_chunk(tmp_path, answers):
         window.primary(10.0, judge)
     assert len(judge.order) == len(ANCHOR_SET)
     assert window.record["pass_closed_at"] is None
+    # And the window is spoiled: no later launch spends on it.
+    again = Judge()
+    with pytest.raises(ga.Unfit, match="spoiled"):
+        gj.Window(tmp_path / "w", answers, ANCHOR_SET, Clock()).primary(
+            10.0, again)
+    assert again.order == []
+
+
+def test_rows_on_file_of_another_model_spoil_the_window(tmp_path, answers):
+    """Written by a launch that died before it looked."""
+    window = gj.Window(tmp_path / "w", answers, ANCHOR_SET, Clock())
+    window.save()
+    Judge(served="other")(ANCHOR_SET[:3], ga.PRIMARY, 1,
+                          tmp_path / "w" / "anchors_start.jsonl")
+    judge = Judge()
+    with pytest.raises(ga.Unfit, match="new window"):
+        window.primary(10.0, judge)
+    assert judge.order == [] and window.record["problems"]
 
 
 def test_a_batch_already_submitted_is_collected_not_bought_again(

@@ -465,7 +465,9 @@ def _scaling_comparisons() -> List[Comparison]:
     """What H and the agent count change: within a locus, and in the
     kernel's difference to another locus. An agent-count dataset splits
     the same user's events over more writers, so user i is one person at
-    every N."""
+    every N. At H = 2 more than the count changes with N: 2, 4 and 8
+    agents deviate at N = 3, 6 and 12, and a user's consumer gets another
+    variant."""
     out = []
     cells = grid.by_name()
 

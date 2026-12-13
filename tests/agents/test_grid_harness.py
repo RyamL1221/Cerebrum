@@ -273,6 +273,14 @@ def test_the_model_that_answered_the_assistant_is_recorded():
             communication.send_request("assistant_agent", query)
     assert communication.served_models() == {
         "azure/gpt-4o": {"gpt-4o-2024-11-20": 2, "not named": 1}}
+    # A call that failed was answered by no model: the writer asks again,
+    # or the trial fails, and neither is another model's answer.
+    for response in ({"error": "token repeat limit", "status_code": 503},
+                     {"status_code": 500}):
+        with patch.object(communication, "post", lambda *a: {
+                "response": response, "served_model": None}):
+            communication.send_request("assistant_agent", query)
+    assert communication.served_models()["azure/gpt-4o"]["not named"] == 1
     communication.SERVED.clear()
 
 
