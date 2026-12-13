@@ -1,6 +1,7 @@
 """The full grid's analyses and judge window (``grid_analysis.py``,
 ``grid_judge.py``; AIOS Subtask 23a, docs/FULL_GRID.md, "Build order",
 items 11 and 12), on cells and scores written here. No judge is called."""
+import hashlib
 import json
 import math
 import random
@@ -33,13 +34,15 @@ def trial(user, level=2, **fields):
         "decision_results": [], **fields}
 
 
-def write(root, name, trials, role="grid"):
+def write(root, name, trials, role="grid", lost=()):
     cell = NAMES[name]
     folder = root / "cells" / name
     folder.mkdir(parents=True, exist_ok=True)
-    (folder / f"results_{cell.method}.json").write_text(json.dumps(
-        {"conditions": [{"trials": trials}]}))
-    (folder / "cell.json").write_text(json.dumps({"role": role}))
+    text = json.dumps({"conditions": [{"trials": trials}]})
+    (folder / f"results_{cell.method}.json").write_text(text)
+    (folder / "cell.json").write_text(json.dumps({
+        "role": role, "lost": list(lost),
+        "results": hashlib.sha256(text.encode()).hexdigest()}))
 
 
 def run_of(root, *names, users=30, **kwargs):
@@ -103,6 +106,35 @@ def test_only_a_cell_the_driver_finished_is_read(tmp_path):
         run.trials(K)
     write(tmp_path, K, [trial(u) for u in range(30)])
     assert len(run.trials(K)) == 30
+
+
+def test_only_the_bytes_the_driver_checked_are_read(tmp_path):
+    write(tmp_path, K, [trial(u) for u in range(30)])
+    path = tmp_path / "cells" / K / "results_kernel_shared.json"
+    path.write_text(path.read_text() + " ")
+    with pytest.raises(ga.Unfit, match="not those the driver checked"):
+        run_of(tmp_path, K).trials(K)
+
+
+def test_a_user_given_up_leaves_every_comparison_with_the_cell(tmp_path):
+    """Both sides, and the row says who."""
+    run = run_of(tmp_path, K, R)
+    rows = [trial(u) for u in range(30)]
+    write(tmp_path, R, rows)
+    write(tmp_path, K, [{**t, "failed": t["trial_index"] == 7}
+                        for t in rows], lost=[7])
+    scored(run, K, [3 + u % 3 for u in range(30)])
+    scored(run, R, [2 + u % 2 for u in range(30)])
+    del run.scores[ga.PRIMARY][K, 7]
+    found = ga.analyse(run, judged())
+    assert all(a["n"] == 29 and a["lost"] == [7] for a in found.values())
+    assert len(ga.per_user(run, judged())) == 29
+    assert [u for n, u in ga.judged_items(run) if n == K] == [
+        u for u in range(30) if u != 7]
+    assert len(gj.items(run)) == 59
+    del run.scores[ga.PRIMARY][K, 8]  # not given up: still refused
+    with pytest.raises(ga.Short, match=f"{K}/8"):
+        ga.analyse(run, judged())
 
 
 def test_every_judge_row_names_the_registered_model():
@@ -223,6 +255,34 @@ def test_a_pooled_difference_and_its_growth(tmp_path):
     assert set(ga.analyse(run, growth)) == {"difference_in_differences"}
 
 
+def test_a_pass_fail_ablation_gets_the_exact_test():
+    """FULL_GRID.md, part 1: binary outcomes, McNemar. A paired t on a
+    switch that fails every user gives p = 0."""
+    found = [c for c in ga.comparisons() if c.family == "ablation"]
+    outcomes = {c.measure for c in found if c.kind == "outcome"}
+    assert outcomes == {"privacy probe failed", "recency failed",
+                        "contradiction failed", "deletion failed, echo "
+                        "users", "deletion failed, other users"}
+    assert not [c for c in found if "failed" in c.measure
+                and c.kind != "outcome"]
+    all_fail = ga.mcnemar({u: 1.0 for u in range(60)})
+    assert 0 < all_fail["p"] < 1e-15
+
+
+def test_h_and_the_agent_count_are_compared_too():
+    families = {c.family for c in ga.comparisons()}
+    assert {"H", "agents", "growth"} <= families
+    names = {c.name for c in ga.comparisons()}
+    assert "v2 qwen graphiti native: h2 - h0" in names
+    assert "stress qwen inhouse H=2 kernel: n12h2 - n3h2" in names
+    assert ("stress qwen inhouse H=0: n12h0 - n3h0 of kernel - replicated"
+            in names)
+    used = {n for c in ga.comparisons() for n in c.cells}
+    assert {c.name for c in grid.cells()} - used == {
+        "v2_qwen_inhouse_kernel_no_memory",
+        "v2_gpt4o_inhouse_kernel_no_memory"}
+
+
 def test_every_comparison_names_cells_that_exist_and_share_users():
     found = ga.comparisons()
     assert len(found) == len({(c.family, c.name, c.measure)
@@ -231,9 +291,13 @@ def test_every_comparison_names_cells_that_exist_and_share_users():
         assert c.users(NAMES), c.name
         assert c.judged == all(NAMES[n].judged for n in c.cells) or \
             not c.judged
-        # Both sides run the same dataset, so user i is one person.
-        assert all(NAMES[a].dataset_run == NAMES[b].dataset_run
+        # Both sides run the same users, so user i is one person; an
+        # agent-count dataset splits a user's events, no more.
+        assert all(NAMES[a].dataset == NAMES[b].dataset
                    for a, b in (*c.pairs, *c.minus))
+        if c.family not in ("agents", "growth"):
+            assert all(NAMES[a].dataset_run == NAMES[b].dataset_run
+                       for a, b in c.pairs)
         assert bool(c.adjusted) <= all(
             NAMES[n].level == 2 for n in c.cells)
     ablated = {c.name for c in grid.cells() if c.ablate}
@@ -329,8 +393,8 @@ def test_agreement_needs_both_judges_on_every_answer(tmp_path, monkeypatch):
         scored(run, name, [max(1, v - 1) for v in values], ga.SECOND)
     with pytest.raises(ga.Short, match="v1 profile"):
         ga.agreement(run, 50)  # no v1 cell here: nothing is skipped
-    monkeypatch.setattr(ga, "judged_items", lambda cells: [
-        (n, u) for n in cells for u in range(30)])
+    monkeypatch.setattr(ga, "judged_items", lambda run: [
+        (n, u) for n in run.cells for u in range(30)])
     v1 = {n.replace("v2", "v1"): replace(NAMES[n], block="v1", users=30)
           for n in (K, R)}
     run.cells.update(v1)
@@ -471,11 +535,47 @@ def test_a_judge_that_moved_between_the_anchors_spoils_the_window(
         window.second(10.0, Judge())
 
 
-def test_another_snapshot_does_not_close_the_window(tmp_path, answers):
+def test_another_snapshot_is_seen_at_the_first_chunk(tmp_path, answers):
+    """Not after 13,500 answers are paid for."""
     window = gj.Window(tmp_path / "w", answers, ANCHOR_SET, Clock())
+    judge = Judge(served="gpt-5.4-2027-01-01")
     with pytest.raises(ga.Unfit, match="served by"):
-        window.primary(10.0, Judge(served="gpt-5.4-2027-01-01"))
+        window.primary(10.0, judge)
+    assert len(judge.order) == len(ANCHOR_SET)
     assert window.record["pass_closed_at"] is None
+
+
+def test_a_batch_already_submitted_is_collected_not_bought_again(
+        tmp_path, answers):
+    """The connection lost while it was polled: $51 at full size."""
+    window = gj.Window(tmp_path / "w", answers, ANCHOR_SET, Clock())
+    window.primary(10.0, Judge())
+    asked = []
+
+    def lost(items, name, repeats, out, batch_id=None):
+        asked.append(batch_id)
+        if batch_id is None:
+            out.with_name(out.name + ".batches").write_text("batch_1\n")
+            raise ConnectionError("reset")
+        Judge()(items, name, repeats, out)
+
+    with pytest.raises(ConnectionError):
+        window.second(10.0, lost)
+    again = gj.Window(tmp_path / "w", answers, ANCHOR_SET, Clock())
+    again.second(10.0, lost)
+    assert asked == [None, "batch_1"]
+    assert again.record["closed_at"]
+
+
+def test_a_failed_judgments_calls_are_counted(tmp_path):
+    """Its row has no tokens, and the retry's row follows it."""
+    path = tmp_path / "rows.jsonl"
+    path.write_text("".join(json.dumps(r) + "\n" for r in (
+        {"item_id": "a", "repeat": 1, "failed": True, "attempts": 3},
+        {"item_id": "a", "repeat": 1, "token_usage": {
+            "prompt_tokens": 1000, "completion_tokens": 100}})))
+    assert gj.spent_usd(ga.PRIMARY, path) == pytest.approx(
+        3 * 0.0058 + 0.004)
 
 
 def test_the_pass_stops_before_its_ceiling(tmp_path, answers):

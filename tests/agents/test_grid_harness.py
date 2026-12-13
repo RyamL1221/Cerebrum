@@ -185,6 +185,20 @@ def test_a_grid_cell_stops_at_its_first_failed_trial(tmp_path, v2_path):  # noqa
         o._run_method()
     assert ran == [0, 1]
     assert o.halted == "user 1 failed: x"
+    # A user given up for the cell does not stop it.
+    ran.clear()
+    o = orchestrator(tmp_path, v2_path, trials=4, halt_on_failure=True,
+                     may_fail=[1])
+    with patch.object(run_evaluation, "MethodPipeline",
+                      lambda **kwargs: SimpleNamespace()), \
+            patch.object(o, "run_single_trial", trial), \
+            patch.object(o, "judge", SimpleNamespace(
+                temperature=None, seed=None, describe=lambda: {},
+                name="none")), \
+            patch("benchmarks.shared_memory.models._config_snapshot",
+                  lambda: {}):
+        o._run_method()
+    assert ran == [0, 1, 2, 3] and o.halted is None
 
 
 # -- 6. the machine and the served model --------------------------------------
@@ -211,6 +225,11 @@ def test_battery_and_a_closed_lid_are_named():
     assert machine.problems(None) == ["no machine record"]
     assert machine.problems({"slept_seconds": None}) == [
         "sleep not measured"]
+    # On a Mac, what neither end could read is named; one end is enough.
+    blind = {"platform": "darwin", "slept_seconds": 0.0,
+             "power": [None, None], "lid_closed": [None, False]}
+    assert machine.problems(blind) == ["power not read"]
+    assert machine.problems({**blind, "platform": "linux"}) == []
 
 
 def test_the_clocks_and_the_parsers_on_this_machine():
@@ -238,7 +257,7 @@ def test_every_trial_carries_its_machine_record(tmp_path, v2_path):  # noqa: F81
                           self, rows)):
         ran(o)
     assert [set(t.machine) for t in trials] == [
-        {"power", "lid_closed", "slept_seconds"}] * 2
+        {"platform", "power", "lid_closed", "slept_seconds"}] * 2
 
 
 def test_the_model_that_answered_the_assistant_is_recorded():

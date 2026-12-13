@@ -373,8 +373,10 @@ def _bare(name: str) -> str:
 
 def problems(cell: Cell, data: dict, users: Optional[int] = None,
              model: Optional[str] = None, extractor: str = EXTRACTOR,
-             snapshot: str = SNAPSHOT) -> List[str]:
+             snapshot: str = SNAPSHOT,
+             lost: Tuple[int, ...] = ()) -> List[str]:
     """Why a results file is not this cell, finished; [] when it is.
+    ``lost``: users given up for this cell, whose trials may have failed.
 
     A file is taken for a cell only on what it records: its dataset,
     users in order, method, condition and kernel settings; no failed
@@ -395,7 +397,8 @@ def problems(cell: Cell, data: dict, users: Optional[int] = None,
     ran = [t["trial_index"] for t in trials]
     if ran != list(range(n)):
         found.append(f"{len(ran)} trials, not users 0 to {n - 1}")
-    failed = [t["trial_index"] for t in trials if t.get("failed")]
+    failed = [t["trial_index"] for t in trials if t.get("failed")
+              and t["trial_index"] not in lost]
     if failed:
         found.append(f"failed trials: {failed[:5]}")
     want("dataset", (meta.get("dataset") or {}).get("name"),
@@ -420,7 +423,8 @@ def problems(cell: Cell, data: dict, users: Optional[int] = None,
             want("native k", run.get("native_k"), cell.native_k or 10)
     if cell.variants:
         agent, code = cell.variants.split("=")
-        if any(t.get("variants_applied") != {agent: code} for t in trials):
+        if any(t.get("variants_applied") != {agent: code} for t in trials
+               if not t.get("failed")):
             found.append(f"variants are not {cell.variants}")
     want("provider", snap.get("provider"), PROVIDERS[cell.backend])
     want("kernel memory", snap.get("auto_inject"), cell.locus == "kernel")
@@ -594,6 +598,7 @@ def main(argv=None) -> int:
     parser.add_argument("--users", type=int)
     parser.add_argument("--cell")
     parser.add_argument("--results", type=Path)
+    parser.add_argument("--lost", type=int, action="append", default=[])
     parser.add_argument("--model")
     parser.add_argument("--extractor", default=EXTRACTOR)
     parser.add_argument("--snapshot", default=SNAPSHOT)
@@ -606,7 +611,8 @@ def main(argv=None) -> int:
     elif args.command == "check":
         why = problems(by_name()[args.cell],
                        json.loads(args.results.read_text()), args.users,
-                       args.model, args.extractor, args.snapshot)
+                       args.model, args.extractor, args.snapshot,
+                       tuple(args.lost))
         print("\n".join(why) or "complete")
         return 1 if why else 0
     else:

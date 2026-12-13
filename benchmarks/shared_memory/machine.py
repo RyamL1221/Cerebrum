@@ -75,13 +75,14 @@ class Watch:
         if None not in (ran, passed, self.awake, self.elapsed):
             slept = (passed - self.elapsed) - (ran - self.awake)
             slept = round(slept, 1) if slept >= SLEEP_FLOOR_SECONDS else 0.0
-        return {"power": [self.power, power()],
+        return {"platform": sys.platform, "power": [self.power, power()],
                 "lid_closed": [self.lid, lid()], "slept_seconds": slept}
 
 
 def problems(record: Optional[dict]) -> list:
     """Why a trial's record disqualifies it: a sleep, battery power or a
-    closed lid. A trial that has none, or could not tell, is named."""
+    closed lid. A trial without a record is named, and on a Mac so is one
+    whose power source or lid could be read at neither end."""
     if not isinstance(record, dict):
         return ["no machine record"]
     found = []
@@ -93,4 +94,7 @@ def problems(record: Optional[dict]) -> list:
         found.append("on battery")
     if True in (record.get("lid_closed") or []):
         found.append("lid closed")
+    if record.get("platform") == "darwin":
+        found += [f"{name} not read" for name in ("power", "lid_closed")
+                  if set(record.get(name) or [None]) == {None}]
     return found

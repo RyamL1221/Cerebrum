@@ -9,7 +9,9 @@ of them lacks its value on either side, or none has one, ``Short`` is
 raised and names the cells and users (until now a label file that matched
 no trial gave "not supported" at n = 0). A judge's rows are read only if
 every one was answered by the model registered for that judge. A cell is
-read only if the driver left it complete.
+read only if the driver left it complete, and only the bytes the driver
+checked. A user given up for a cell (``--accept-lost``) is left out of
+every comparison with that cell, and each such row counts them.
 
 **The analyses, each under its own name:**
 - ``paired_t``: the mean per-user difference, its 95% t interval and p;
@@ -26,6 +28,7 @@ read only if the driver left it complete.
         [--window WINDOW | --judge-free] [--out DIR]
 """
 import argparse
+import hashlib
 import json
 import math
 import statistics
@@ -73,10 +76,19 @@ class Grid:
         self._trials: Dict[str, Dict[int, dict]] = {}
         self.scores: Dict[str, Dict[Tuple[str, int], dict]] = {}
 
-    def complete(self, name: str) -> bool:
+    def record(self, name: str) -> Optional[dict]:
+        """A cell's ``cell.json``, if it is one of this role's."""
         path = self.root / "cells" / name / "cell.json"
-        return path.exists() and json.loads(path.read_text()).get(
-            "role") == self.role
+        found = json.loads(path.read_text()) if path.exists() else {}
+        return found if found.get("role") == self.role else None
+
+    def complete(self, name: str) -> bool:
+        return self.record(name) is not None
+
+    def lost(self, *names: str) -> List[int]:
+        """The users given up for any of these cells."""
+        return sorted({u for n in names
+                       for u in (self.record(n) or {}).get("lost") or []})
 
     def trials(self, name: str) -> Dict[int, dict]:
         """A cell's trials by user; ``Short`` unless the driver left it
@@ -88,9 +100,13 @@ class Grid:
             cell = self.cells[name]
             path = (self.root / "cells" / name
                     / f"results_{cell.method}.json")
-            data = json.loads(path.read_text())
+            text = path.read_bytes()
+            if hashlib.sha256(text).hexdigest() != self.record(name).get(
+                    "results"):
+                raise Unfit(f"{name}: its results are not those the driver "
+                            "checked")
             rows = {t["trial_index"]: t
-                    for t in data["conditions"][0]["trials"]}
+                    for t in json.loads(text)["conditions"][0]["trials"]}
             self._trials[name] = rows
         return self._trials[name]
 
@@ -346,6 +362,11 @@ class Comparison:
     def users(self, cells: Dict[str, grid.Cell]) -> List[int]:
         return list(range(min(cells[c].users for c in self.cells)))
 
+    def lost(self, run: "Grid") -> List[int]:
+        """The users left out: given up for any of its cells."""
+        return [u for u in run.lost(*self.cells)
+                if u in self.users(run.cells)]
+
 
 def _locus_comparisons() -> List[Comparison]:
     out = []
@@ -440,6 +461,51 @@ def _stress_comparisons() -> List[Comparison]:
     return out
 
 
+def _scaling_comparisons() -> List[Comparison]:
+    """What H and the agent count change: within a locus, and in the
+    kernel's difference to another locus. An agent-count dataset splits
+    the same user's events over more writers, so user i is one person at
+    every N."""
+    out = []
+    cells = grid.by_name()
+
+    def add(family, label, pairs, minus, judged, measures, probes=True):
+        if judged:
+            out.append(Comparison(family, label, pairs,
+                                  "judged:integration", minus=minus))
+        out.extend(Comparison(family, label, pairs, m, value=v, minus=minus)
+                   for m, v in measures.items())
+        if probes and not minus:
+            out.extend(Comparison(family, label, pairs, f"{p} passed",
+                                  "outcome", value=probe_passed(p))
+                       for p in PROBES)
+
+    steps = [("H", f"v2 {m} {b}", f"v2_{m}_{b}_{{}}_", "h2", "h0",
+              V2_MEASURES) for m, b in sorted({
+                  (c.model, c.backend) for c in cells.values()
+                  if c.block == "v2" and c.condition == "h2"})]
+    steps += [("H", f"stress qwen inhouse N={n}",
+               "stress_qwen_inhouse_{}_", f"n{n}h2", f"n{n}h0",
+               STRESS_MEASURES) for n in (3, 6, 12)]
+    steps += [("agents", f"stress qwen inhouse H={h}",
+               "stress_qwen_inhouse_{}_", f"n{more}h{h}", f"n{less}h{h}",
+               STRESS_MEASURES)
+              for h in (0, 2) for less, more in ((3, 6), (6, 12), (3, 12))]
+    for family, label, stem, high, low, measures in steps:
+        for locus in grid.LOCI:
+            pair = (stem.format(locus) + high, stem.format(locus) + low)
+            add(family, f"{label} {locus}: {high} - {low}", (pair,), (),
+                all(cells[c].judged for c in pair), measures)
+        for other in ("replicated", "native"):
+            pairs = tuple(((stem.format("kernel") + at,
+                            stem.format(other) + at),)
+                          for at in (high, low))
+            add("growth", f"{label}: {high} - {low} of kernel - {other}",
+                *pairs, all(cells[c].judged for p in pairs
+                            for c in p[0]), measures)
+    return out
+
+
 def full_kernel(cell: grid.Cell) -> str:
     """The full kernel's cell an ablated one is compared with."""
     condition, switch = cell.condition.split("-")
@@ -468,8 +534,10 @@ def _ablation_comparisons() -> List[Comparison]:
         for m in ablation_report.MEASURES[c.ablate]:
             if m.condition == where:
                 out.append(Comparison(
-                    "ablation", label, pair, m.name, value=m.value,
-                    partial="echo users" in m.name
+                    "ablation", label, pair, m.name,
+                    # "recency failed": a pass/fail outcome, exact.
+                    "outcome" if "failed" in m.name else "mean",
+                    value=m.value, partial="echo users" in m.name
                     or "other users" in m.name))
     label = "ablation qwen inhouse n6v4: kernel - replicated"
     pair = (("ablation_qwen_inhouse_kernel_n6v4-consumer_config",
@@ -485,14 +553,16 @@ def comparisons() -> List[Comparison]:
     """Every comparison of option (c)'s cells. Subtask 23 names those that
     decide a claim; the rest are reported beside them."""
     return (_locus_comparisons() + _single_comparisons()
-            + _stress_comparisons() + _ablation_comparisons())
+            + _stress_comparisons() + _scaling_comparisons()
+            + _ablation_comparisons())
 
 
 def per_user(run: Grid, comparison: Comparison, judge: str = PRIMARY
              ) -> Dict[int, float]:
     """Each scheduled user's difference: averaged over the comparison's
     pairs, less the same over ``minus``."""
-    users = comparison.users(run.cells)
+    gone = comparison.lost(run)
+    users = [u for u in comparison.users(run.cells) if u not in gone]
     if comparison.judged:
         dimension = comparison.measure.split(":")[1]
 
@@ -528,7 +598,7 @@ def schedule_of(run: Grid, name: str) -> Dict[int, Dict[str, str]]:
     schedule = Schedule(str(path))
     out = {u: schedule.variants(cell.level, u) for u in range(cell.users)}
     wrong = [u for u, t in run.trials(name).items()
-             if t.get("variants_applied") != out[u]]
+             if not t.get("failed") and t.get("variants_applied") != out[u]]
     if wrong:
         raise Unfit(f"{name}: users {wrong[:5]} did not run their scheduled "
                     "variants")
@@ -537,24 +607,28 @@ def schedule_of(run: Grid, name: str) -> Dict[int, Dict[str, str]]:
 
 def analyse(run: Grid, comparison: Comparison, judge: str = PRIMARY
             ) -> Dict[str, dict]:
-    """The comparison's analyses by name."""
+    """The comparison's analyses by name, each with the users left out
+    (``lost``)."""
     diffs = per_user(run, comparison, judge)
+    gone = comparison.lost(run)
     test = mcnemar if comparison.kind == "outcome" else paired_t
     name = ("difference_in_differences" if comparison.minus
             else test.__name__)
-    out = {name: {**test(diffs), "analysis": name}}
+    out = {name: {**test(diffs), "analysis": name, "lost": gone}}
     if comparison.adjusted:
-        out["variant_adjusted"] = variant_adjusted(
-            diffs, schedule_of(run, comparison.pairs[0][0]))
+        out["variant_adjusted"] = {**variant_adjusted(
+            diffs, schedule_of(run, comparison.pairs[0][0])), "lost": gone}
     return out
 
 
 # -- the judges ---------------------------------------------------------------
 
-def judged_items(cells: Dict[str, grid.Cell]) -> List[Tuple[str, int]]:
-    """Every judged answer of the grid: 13,500 in option (c)."""
-    return [(c.name, u) for c in cells.values() if c.judged
-            for u in range(c.users)]
+def judged_items(run: Grid) -> List[Tuple[str, int]]:
+    """Every judged answer of the grid: 13,500 in option (c), less the
+    users given up."""
+    return [(c.name, u) for c in run.cells.values() if c.judged
+            for gone in [set(run.lost(c.name))]
+            for u in range(c.users) if u not in gone]
 
 
 def agreement(run: Grid, resamples: int = 2000) -> dict:
@@ -564,7 +638,7 @@ def agreement(run: Grid, resamples: int = 2000) -> dict:
     differences. ``Short`` unless both scored every one."""
     from scipy import stats
 
-    items = judged_items(run.cells)
+    items = judged_items(run)
     out: Dict[str, Any] = {}
     for benchmark, dimensions in (("v1", DIMENSIONS),
                                   ("v2", ("integration",))):
@@ -650,15 +724,17 @@ def decisions(run: Grid, name: str) -> dict:
     picks that are the shortest statement (the length cue) and the test of
     a letter lean; with memory neither is a lean and neither is given."""
     cell = run.cells[name]
-    rows = [r for u in range(cell.users)
+    gone = run.lost(name)
+    users = [u for u in range(cell.users) if u not in gone]
+    rows = [r for u in users
             for r in run.trials(name)[u].get("decision_results") or []]
     scored = [r for r in rows if r.get("passed") is not None
               and not r.get("turn_error")]
-    if len(rows) != 2 * cell.users or len(scored) != len(rows):
-        raise Short(f"{name}: {len(scored)} of {2 * cell.users} decision "
+    if len(rows) != 2 * len(users) or len(scored) != len(rows):
+        raise Short(f"{name}: {len(scored)} of {2 * len(users)} decision "
                     "items are scored")
     picks = metrics.decision_picks(rows)["pooled"]
-    out = {"cell": name, **metrics.decision_summary(rows),
+    out = {"cell": name, "lost": gone, **metrics.decision_summary(rows),
            "evened_out": evened_out(scored),
            "letters": picks["letters"],
            "correct_letters": picks["correct_letters"]}
@@ -712,9 +788,9 @@ def markdown(found: dict) -> str:
         rows = [r for r in found["comparisons"]
                 if (r["family"], r["analysis"]) == (family, analysis)]
         columns = [c for c in (
-            "comparison", "measure", "judge", "n", "mean", "low", "high",
-            "left_only", "right_only", "p") if any(
-                r.get(c) is not None for r in rows)]
+            "comparison", "measure", "judge", "n", "lost", "mean", "low",
+            "high", "left_only", "right_only", "p") if any(
+                r.get(c) not in (None, []) for r in rows)]
         out += [f"## {family}: {analysis}", "",
                 "| " + " | ".join(columns) + " |",
                 "|" + "---|" * len(columns)]

@@ -679,6 +679,16 @@ def build_arg_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--may-fail",
+        type=int,
+        action="append",
+        metavar="USER",
+        help=(
+            "With --halt-on-failure: go on when this user's trial fails "
+            "(a user given up for the cell)."
+        ),
+    )
+    parser.add_argument(
         "--native-k",
         type=int,
         default=None,
@@ -932,6 +942,7 @@ class EvaluationOrchestrator:
         ledger_scope: str = "backend",
         ledger_estimate: float | None = None,
         halt_on_failure: bool = False,
+        may_fail: list | None = None,
         native_k: int | None = None,
     ):
         # Subtask 19: every user's variants fixed (--variants), H their
@@ -1080,6 +1091,7 @@ class EvaluationOrchestrator:
         # The full grid (AIOS Subtask 23a): a cell stops at its first
         # failed trial, since it is then not complete.
         self.halt_on_failure = halt_on_failure
+        self.may_fail = list(may_fail or ())
         self.halted = None
         if native_k is not None and not (
                 self.v2 and locus_of(canonical_condition(method))
@@ -2002,8 +2014,9 @@ class EvaluationOrchestrator:
                     trials.append(result)
                     if spend is not None:
                         self._record_spend(result, pipeline)
-                    if result.failed and getattr(self, "halt_on_failure",
-                                                 False):
+                    if result.failed and getattr(
+                            self, "halt_on_failure", False) \
+                            and i not in self.may_fail:
                         self.halted = (f"user {i} failed: "
                                        f"{result.error_message}"[:300])
                         logger.error("Stopped: %s", self.halted)
@@ -2180,6 +2193,7 @@ def main():
         ledger_scope=args.ledger_scope,
         ledger_estimate=args.ledger_estimate,
         halt_on_failure=args.halt_on_failure,
+        may_fail=args.may_fail,
         native_k=args.native_k,
     )
 

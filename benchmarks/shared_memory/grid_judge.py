@@ -92,10 +92,11 @@ def items(run: grid_analysis.Grid, seed: int = ORDER_SEED) -> List[dict]:
                     "is judged until the last has run: "
                     + ", ".join(missing[:5]))
     random.Random(seed).shuffle(cells)
+    wanted = set(grid_analysis.judged_items(run))
     return [item_of(run.trials(c.name)[user],
                     grid_analysis.item_id(c.name, user))
             for user in range(max(c.users for c in cells))
-            for c in cells if user < c.users]
+            for c in cells if (c.name, user) in wanted]
 
 
 def anchors(path: Path = ANCHORS) -> List[dict]:
@@ -139,16 +140,23 @@ def expected_usd(judge: str, answers: int) -> float:
 
 
 def spent_usd(judge: str, *paths: Path) -> float:
-    """A judge's recorded tokens at its list price, failed calls that
-    recorded some included."""
+    """A judge's recorded tokens at its list price, over every row ever
+    written: a failed judgment's too, whose row holds no tokens, at the
+    expected price of each call it took."""
     usd_in, usd_out = PRICES[judge]
     total = 0.0
     for path in paths:
-        for row in done_judgments(path).values():
-            usage = row.get("token_usage") or {}
-            total += ((usage.get("prompt_tokens") or 0) * usd_in
-                      + (usage.get("completion_tokens") or 0) * usd_out)
-    return total / 1e6
+        for line in (path.read_text().splitlines() if path.exists()
+                     else ()):
+            if not line.strip():
+                continue
+            row = json.loads(line)
+            usage = row.get("token_usage")
+            total += ((usage.get("prompt_tokens") or 0) * usd_in / 1e6
+                      + (usage.get("completion_tokens") or 0) * usd_out
+                      / 1e6) if usage else (
+                grid.JUDGE_USD[judge] * (row.get("attempts") or 1))
+    return total
 
 
 def statement(answers: int, folder: Optional[Path] = None) -> str:
@@ -265,6 +273,10 @@ class Window:
                                 f"${ceiling:.2f} spent: ask")
                 judge(left, PRIMARY, 1, path, workers=WORKERS)
                 rows = done_judgments(path)
+                # Now, not once 13,500 more are paid for.
+                grid_analysis.check_served(
+                    PRIMARY, [rows[i["item_id"], 1] for i in left],
+                    self.snapshots[PRIMARY])
                 failed = [i["item_id"] for i in left
                           if rows[i["item_id"], 1].get("failed")]
                 if len(failed) == len(left) > 1:
@@ -310,11 +322,21 @@ class Window:
         if not self.record["pass_closed_at"] or self.record["problems"]:
             raise Unfit("the second judge follows a pass that closed clean")
         path, = _files(self.folder, SECOND)
-        left = len(self.answers) - len(done_judgments(path))
-        if spent_usd(SECOND, path) + left * grid.JUDGE_USD[SECOND] > ceiling:
+        done = done_judgments(path)
+        left = sum(1 for i in self.answers
+                   if done.get((i["item_id"], 1), {"failed": True}).get(
+                       "failed"))
+        batches = path.with_name(path.name + ".batches")
+        if left and not done and batch_id is None and batches.exists():
+            # A batch was submitted and its answers never collected: it
+            # is paid for. Collect it, do not submit another.
+            batch_id = batches.read_text().split()[-1]
+        if batch_id is None and spent_usd(SECOND, path) \
+                + left * grid.JUDGE_USD[SECOND] > ceiling:
             raise Unfit(f"the batch's {left} answers could pass "
                         f"${ceiling:.2f}: ask")
-        judge(self.answers, SECOND, 1, path, batch_id=batch_id)
+        if left:
+            judge(self.answers, SECOND, 1, path, batch_id=batch_id)
         self.check(SECOND, path, self.answers)
         self.record["closed_at"] = self.clock().isoformat()
         self.save()

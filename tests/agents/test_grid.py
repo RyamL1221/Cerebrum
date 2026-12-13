@@ -267,6 +267,15 @@ def test_each_condition_of_a_finished_cell(what):
     assert len(grid.problems(cell, data, users=3)) == 1
 
 
+def test_a_user_given_up_may_have_failed_no_other():
+    cell = NAMES["v2_qwen_inhouse_kernel_h0"]
+    data = results(cell, 3)
+    data["conditions"][0]["trials"][1]["failed"] = True
+    assert grid.problems(cell, data, users=3)
+    assert grid.problems(cell, data, users=3, lost=(1,)) == []
+    assert grid.problems(cell, data, users=3, lost=(2,))
+
+
 def test_the_spec_names_the_cell_not_its_estimate():
     from dataclasses import replace
 
