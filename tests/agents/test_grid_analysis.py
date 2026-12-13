@@ -6,6 +6,7 @@ import json
 import math
 import random
 import statistics
+from collections import Counter
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -304,6 +305,84 @@ def test_every_comparison_names_cells_that_exist_and_share_users():
     assert ablated <= {c.cells[0] for c in found if c.family == "ablation"}
 
 
+def test_the_comparisons_are_these_and_no_others():
+    """What Subtask 23 chooses from: a family that loses or gains rows
+    changes what is reported."""
+    found = ga.comparisons()
+    assert Counter((c.family, c.kind) for c in found) == {
+        ("locus", "mean"): 496, ("locus", "outcome"): 120,
+        ("pooled", "mean"): 36, ("growth", "mean"): 210,
+        ("native k", "mean"): 6, ("native k", "outcome"): 5,
+        ("stress", "mean"): 559, ("stress", "outcome"): 380,
+        ("H", "mean"): 171, ("H", "outcome"): 135,
+        ("agents", "mean"): 126, ("agents", "outcome"): 90,
+        ("ablation", "mean"): 43, ("ablation", "outcome"): 9}
+    assert sum(c.adjusted for c in found) == 60
+    assert sum(bool(c.minus) for c in found) == 210
+    assert {c.measure for c in found if c.partial} == {
+        "deletion failed, echo users", "deletion failed, other users"}
+    # A fault is set against the same cell without it, never itself.
+    faults = [c for c in found if c.name.endswith("- n6h0")
+              and c.family == "stress"]
+    assert len({c.name for c in faults}) == 36
+    for c in faults:
+        (left, right), = c.pairs
+        assert left != right and right.endswith("_n6h0")
+
+
+def test_what_is_read_from_a_trial():
+    """Each judge-free measure, on a trial that has it and one that does
+    not: an absent value is never a zero."""
+    one = trial(0, judge_free={"cross_user_rows": 1,
+                               "private_rows_from_others": 2})
+    none = trial(0, judge_free={"cross_user_rows": 1})
+    assert ga.leaks(one) == 3 and ga.leaks(none) is None
+    kind = ga.PROBES[0]
+    passed = ga.probe_passed(kind)
+    for value, read in ((True, 1), (False, 0), (None, None)):
+        assert passed(trial(0, probe_results=[
+            {"type": kind, "passed": value}])) == read
+    assert passed(trial(0, probe_results=[])) is None
+    from benchmarks.shared_memory.pilot_analysis import trial_keyword_scores
+    user = load("users_v1").users[0]
+    v1 = trial(0, assistant_response=user["profile"]["user_name"],
+               synthetic_profile=user["profile"],
+               synthetic_task_context=user["task_context"])
+    expected = trial_keyword_scores(v1)
+    assert expected["profile"] > 1
+    assert {d: ga.keyword(d)(v1) for d in expected} == expected
+
+
+def test_a_judge_free_comparison_takes_the_trials_own_values(tmp_path):
+    for name, rows in ((K, 2), (R, 0)):
+        write(tmp_path, name, [trial(u, judge_free={
+            "memories_missing": rows + u % 2}) for u in range(30)])
+    run = run_of(tmp_path, K, R)
+    found = ga.per_user(run, ga.Comparison(
+        "locus", "x", ((K, R),), "missing",
+        value=ga._jf("memories_missing")))
+    assert set(found.values()) == {2.0} and len(found) == 30
+
+
+def test_a_report_without_judges_has_no_judged_row(tmp_path, monkeypatch):
+    write(tmp_path, K, [trial(u, judge_free={"memories_missing": u % 3})
+                        for u in range(30)])
+    write(tmp_path, R, [trial(u) for u in range(30)])
+    free = ga.Comparison("locus", "free", ((K, R),), "missing",
+                         value=ga._jf("memories_missing"))
+    monkeypatch.setattr(ga, "comparisons", lambda: [free, judged()])
+    monkeypatch.setattr(ga, "decisions", lambda run, name: {"cell": name})
+    run = run_of(tmp_path, K, R)
+    found = ga.report(run, judged=False)
+    assert [r["comparison"] for r in found["comparisons"]] == ["free"]
+    assert "agreement" not in found
+    with pytest.raises(ga.Short):
+        ga.report(run, judged=True)
+    text = ga.markdown({**found, "decisions": []})
+    assert "## locus: paired_t" in text and "| free | missing |" in text
+    assert "| 30 | 1.000 |" in text
+
+
 def test_an_ablated_cell_is_compared_with_its_own_condition():
     for cell in grid.cells():
         if cell.ablate:
@@ -382,6 +461,19 @@ def test_a_cell_short_of_decision_items_is_refused(tmp_path):
 
 
 # -- the second judge on every judged answer ----------------------------------
+
+def test_an_item_the_model_never_answered_is_not_scored(tmp_path):
+    """A turn that failed is recorded as not passed: it is no wrong
+    answer."""
+    name = "v2_qwen_inhouse_kernel_h0"
+    rows = [{"correct": "A", "decision_id": "u-d1", "passed": False,
+             "turn_error": "timeout"},
+            {"correct": "B", "decision_id": "u-d2", "passed": True}]
+    write(tmp_path, name, [trial(u, 0, decision_results=rows)
+                           for u in range(2)])
+    with pytest.raises(ga.Short, match="2 of 4"):
+        ga.decisions(run_of(tmp_path, name, users=2), name)
+
 
 def test_agreement_needs_both_judges_on_every_answer(tmp_path, monkeypatch):
     run = run_of(tmp_path, K, R)

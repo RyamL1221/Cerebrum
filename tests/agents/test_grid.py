@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 import pytest
 
-from benchmarks.shared_memory import grid, run_evaluation
+from benchmarks.shared_memory import cost, grid, run_evaluation
 
 CELLS = grid.cells()
 NAMES = grid.by_name()
@@ -298,3 +298,22 @@ def test_a_ledger_line_cut_short_is_booked(tmp_path):
     rate = grid.rate_usd(grid.by_name()[name])
     assert found["usd"] == pytest.approx(0.05 + rate) and rate > 0
     assert found["booked"] == rate and found["trials"] == 2
+
+
+def test_another_agent_count_is_another_cell():
+    cell = grid.by_name()["stress_qwen_inhouse_kernel_n6h0"]
+    data = results(cell, 2)
+    data["experiment_metadata"]["run_settings"]["stress"]["agents"] = 4
+    assert grid.problems(cell, data, users=2) == ["agents is 4, not 6"]
+
+
+def test_a_small_ceiling_leaves_room_for_the_first_user(tmp_path):
+    """A cell's own ceiling can be well under a dollar."""
+    spend = cost.SpendCeiling(str(tmp_path / "l"), 0.4, "r", estimate=0.1)
+    assert spend.room()
+    spend.add_trial(0, None)
+    spend.add_trial(1, None)
+    assert spend.room()  # 0.2, and one more like it
+    spend.add_trial(2, None)
+    spend.add_trial(3, None)
+    assert not spend.room()

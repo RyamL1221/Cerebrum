@@ -202,7 +202,7 @@ def paired_t(diffs: Dict[int, float]) -> dict:
     if sd == 0:
         return {"analysis": "paired_t", "n": n, "mean": mean, "sd": 0.0,
                 "low": mean, "high": mean, "p": 1.0 if mean == 0 else 0.0}
-    half = stats.t.ppf(0.975, n - 1) * sd / math.sqrt(n)
+    half = float(stats.t.ppf(0.975, n - 1)) * sd / math.sqrt(n)
     p = 2 * stats.t.sf(abs(mean) / (sd / math.sqrt(n)), n - 1)
     return {"analysis": "paired_t", "n": n, "mean": mean, "sd": sd,
             "low": mean - half, "high": mean + half, "p": float(p)}
@@ -792,7 +792,7 @@ def markdown(found: dict) -> str:
         columns = [c for c in (
             "comparison", "measure", "judge", "n", "lost", "mean", "low",
             "high", "left_only", "right_only", "p") if any(
-                r.get(c) not in (None, []) for r in rows)]
+                r.get(c) is not None and r[c] != [] for r in rows)]
         out += [f"## {family}: {analysis}", "",
                 "| " + " | ".join(columns) + " |",
                 "|" + "---|" * len(columns)]
