@@ -284,3 +284,17 @@ def test_the_spec_names_the_cell_not_its_estimate():
         replace(cell, seconds=1.0))
     assert grid.spec_sha256(cell) != grid.spec_sha256(cell, 2)
     assert len({grid.spec_sha256(c) for c in CELLS}) == 170
+
+
+def test_a_ledger_line_cut_short_is_booked(tmp_path):
+    """A job killed while it wrote: no statement printed after it."""
+    name = "v1_gpt4o_mem0_kernel_h0"
+    folder = tmp_path / "set_aside" / f"{name}_20261212T210000000000"
+    folder.mkdir(parents=True)
+    path = folder / "spend.jsonl"
+    path.write_text(json.dumps({"run_id": f"g--{name}", "usd": 0.05,
+                                "priced": True}) + '\n{"run_')
+    found = grid.measured(path)[name]
+    rate = grid.rate_usd(grid.by_name()[name])
+    assert found["usd"] == pytest.approx(0.05 + rate) and rate > 0
+    assert found["booked"] == rate and found["trials"] == 2

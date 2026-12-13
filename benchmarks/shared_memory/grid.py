@@ -13,6 +13,7 @@ ever judged by the driver: every command built here holds ``--no-judge``.
 import argparse
 import hashlib
 import json
+import re
 import sys
 from collections import OrderedDict
 from dataclasses import asdict, dataclass
@@ -507,17 +508,21 @@ def measured(*ledgers: Path) -> Dict[str, dict]:
     ``booked`` is the part that is an estimate. A cell's line names it in
     ``run_id``, after the last ``--``."""
     out: Dict[str, dict] = {}
-    for line in (line for path in ledgers if Path(path).exists()
-                 for line in Path(path).read_text().splitlines()):
-        if not line.strip():
-            continue
-        row = json.loads(line)
-        cell = out.setdefault(str(row["run_id"]).rsplit("--", 1)[-1],
-                              {"usd": 0.0, "booked": 0.0, "trials": 0})
-        cell["usd"] += row["usd"]
-        cell["trials"] += 1
-        if not row.get("priced"):
-            cell["booked"] += row["usd"]
+    for path in (Path(p) for p in ledgers if Path(p).exists()):
+        for line in filter(str.strip, path.read_text().splitlines()):
+            try:
+                row = json.loads(line)
+            except ValueError:
+                # A job killed while it wrote: a trial of unknown spend, of
+                # the cell its folder names (with a stamp once set aside).
+                name = re.sub(r"_\d{8}T\d+$", "", path.parent.name)
+                row = {"run_id": name, "usd": rate_usd(by_name()[name])}
+            cell = out.setdefault(str(row["run_id"]).rsplit("--", 1)[-1],
+                                  {"usd": 0.0, "booked": 0.0, "trials": 0})
+            cell["usd"] += row["usd"]
+            cell["trials"] += 1
+            if not row.get("priced"):
+                cell["booked"] += row["usd"]
     return out
 
 
