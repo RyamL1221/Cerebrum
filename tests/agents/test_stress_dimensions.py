@@ -1169,11 +1169,14 @@ def test_the_load_mode_runs_users_at_once_in_order():
         time.sleep(0.05)
         with lock:
             running[0] -= 1
-        return i
+        return SimpleNamespace(trial_index=i, machine=None)
 
     with patch.object(o, "run_single_trial", side_effect=trial):
-        assert o._run_loaded(None, "kernel_shared") == list(range(8))
+        found = o._run_loaded(None, "kernel_shared")
+    assert [t.trial_index for t in found] == list(range(8))
     assert peak[0] == 4
+    # Each with the machine's record over it (Subtask 23a).
+    assert all("slept_seconds" in t.machine for t in found)
 
 
 def test_both_flood_levels_run_with_the_quota_on():
