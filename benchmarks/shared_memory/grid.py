@@ -498,14 +498,13 @@ def totals(found: List[Cell]) -> Dict[str, float]:
     return out
 
 
-def measured(ledger: Optional[Path]) -> Dict[str, dict]:
-    """The ledger by cell: ``{cell: {usd, booked, trials}}``, where
+def measured(*ledgers: Path) -> Dict[str, dict]:
+    """The ledgers by cell: ``{cell: {usd, booked, trials}}``, where
     ``booked`` is the part that is an estimate. A cell's line names it in
     ``run_id``, after the last ``--``."""
     out: Dict[str, dict] = {}
-    if ledger is None or not Path(ledger).exists():
-        return out
-    for line in Path(ledger).read_text().splitlines():
+    for line in (line for path in ledgers if Path(path).exists()
+                 for line in Path(path).read_text().splitlines()):
         if not line.strip():
             continue
         row = json.loads(line)
@@ -519,11 +518,11 @@ def measured(ledger: Optional[Path]) -> Dict[str, dict]:
 
 
 def statement(found: Optional[List[Cell]] = None,
-              ledger: Optional[Path] = None) -> str:
+              ledgers: Tuple[Path, ...] = ()) -> str:
     """Expected dollars and hours per block and in total, by stage, and
     what has been spent so far."""
     found = cells() if found is None else found
-    spent = measured(ledger)
+    spent = measured(*ledgers)
     head = (f"{'':<22}{'cells':>6}{'trials':>8}{'hours':>8}"
             f"{'extraction':>12}{'assistant':>11}{'spent':>10}")
     out = ["COST AND TIME STATEMENT: the full grid, option (c)", "", head]
@@ -590,7 +589,8 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("command", choices=("list", "statement", "plan",
                                             "check"))
-    parser.add_argument("--ledger", type=Path)
+    parser.add_argument("--ledger", type=Path, action="append",
+                        default=[])
     parser.add_argument("--users", type=int)
     parser.add_argument("--cell")
     parser.add_argument("--results", type=Path)
@@ -600,7 +600,7 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     found = cells()
     if args.command == "statement":
-        print(statement(found, args.ledger))
+        print(statement(found, tuple(args.ledger)))
     elif args.command == "plan":
         print(json.dumps(plan(found, args.users)))
     elif args.command == "check":

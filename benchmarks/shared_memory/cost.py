@@ -161,8 +161,10 @@ class SpendCeiling:
                 trial = {**trial, **{
                     field: {**(trial.get(field) or {}), "models": [
                         self.priced_as]}
-                    for field in TOKEN_FIELDS if field != "embedding_tokens"
-                    and (trial.get(field) or {}).get("calls")}}
+                    for field in TOKEN_FIELDS
+                    if (trial.get(field) or {}).get("calls")
+                    and not set((trial.get(field) or {}).get("models") or ())
+                    & set(self.prices["models"])}}
             usd = trial_cost(trial, self.prices)["total_usd"]
         priced = usd is not None
         usd = self.estimate if usd is None else usd

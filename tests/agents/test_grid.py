@@ -95,7 +95,7 @@ def test_the_statement_shows_what_was_spent_and_what_is_an_estimate(
     assert grid.measured(ledger)[name] == {
         "usd": pytest.approx(1.57), "booked": 0.07, "trials": 2}
     assert "Spent so far: $1.57, of which $0.07 booked" in grid.statement(
-        ledger=ledger)
+        ledgers=(ledger,))
 
 
 def test_a_free_cell_calls_no_azure_model():
