@@ -591,6 +591,8 @@ def plan(found: List[Cell], users: Optional[int] = None) -> List[dict]:
         "local_models": list(c.local_models), "rate_usd": rate_usd(c),
         "seconds": c.seconds, "mode": mode_args(c),
         "harness": harness_args(c, users), "sha256": spec_sha256(c, users),
+        # Its races are timed: no cell runs beside it.
+        "alone": c.concurrency != "sequential",
     } for c in found]
 
 

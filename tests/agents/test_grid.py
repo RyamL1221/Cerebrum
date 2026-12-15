@@ -317,3 +317,13 @@ def test_a_small_ceiling_leaves_room_for_the_first_user(tmp_path):
     spend.add_trial(2, None)
     spend.add_trial(3, None)
     assert not spend.room()
+
+
+def test_the_cells_whose_timing_is_measured_run_alone():
+    """Their late writes and stale reads are races a neighbour's load can
+    move (AIOS docs/FULL_GRID.md, "On iLab: one job")."""
+    rows = grid.plan(CELLS)
+    alone = {r["name"] for r in rows if r["alone"]}
+    assert alone == {c.name for c in CELLS if c.concurrency != "sequential"}
+    assert len(alone) == 10
+    assert all(r["alone"] is False for r in rows if r["name"] not in alone)
