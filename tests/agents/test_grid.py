@@ -327,3 +327,8 @@ def test_the_cells_whose_timing_is_measured_run_alone():
     assert alone == {c.name for c in CELLS if c.concurrency != "sequential"}
     assert len(alone) == 10
     assert all(r["alone"] is False for r in rows if r["name"] not in alone)
+
+
+def test_the_plans_user_counts_are_the_cells():
+    assert [r["users"] for r in grid.plan(CELLS)] == [c.users for c in CELLS]
+    assert {r["users"] for r in grid.plan(CELLS, users=2)} == {2}
