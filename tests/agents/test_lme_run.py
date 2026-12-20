@@ -311,3 +311,27 @@ def test_a_tag_git_cannot_read_is_not_called_absent(
                             "fatal: not a git repository"))
     with pytest.raises(run.PreflightError, match=said):
         run.check_commits("neurips-grid-prereg")
+
+
+def test_both_checkouts_at_the_tag_pass(monkeypatch, tmp_path):
+    """--require-tag with real git: at the tag it passes, one commit on
+    it is refused (Subtask 23c's mutation)."""
+    import subprocess
+    from cerebrum.utils import aios_checkout
+    git = ["git", "-C", str(tmp_path), "-c", "user.name=t", "-c",
+           "user.email=t@t.example"]
+    subprocess.run([*git, "init", "-q"], check=True)
+    subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "a"],
+                   check=True)
+    subprocess.run([*git, "tag", "-a", "t", "-m", "t"], check=True)
+    head = subprocess.run([*git, "rev-parse", "HEAD"], check=True,
+                          capture_output=True, text=True).stdout.strip()
+    monkeypatch.setattr(run, "_harness_commit", lambda: head)
+    monkeypatch.setattr(run, "_kernel_commit", lambda: head)
+    monkeypatch.setattr(aios_checkout, "aios_root", lambda: tmp_path)
+    # The harness's checkout is the file's third parent: here tmp_path.
+    monkeypatch.setattr(run, "Path", lambda _: type(
+        "P", (), {"resolve": lambda self: tmp_path / "a" / "b" / "c"})())
+    assert run.check_commits("t") == {"harness": head, "kernel": head}
+    with pytest.raises(run.PreflightError, match="absent"):
+        run.check_commits("no-such-tag")
