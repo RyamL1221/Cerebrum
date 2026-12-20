@@ -479,7 +479,9 @@ def build_parser() -> argparse.ArgumentParser:
         "AIOS_KERNEL_URL", "http://localhost:8000"))
     ap.add_argument("--no-kernel-sessions", dest="kernel_sessions",
                     action="store_false")
-    ap.add_argument("--require-tag", default=None)
+    ap.add_argument("--require-tag", default=None,
+                    help="a tag both checkouts must be at (refs/tags/ "
+                         "only: no branch or commit)")
     ap.add_argument("--build", action="store_true",
                     help="regenerate the derived file first")
     ap.add_argument("--stop-on-failure", action="store_true")
