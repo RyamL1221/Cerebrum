@@ -292,3 +292,22 @@ def test_stored_digest_ignores_order_and_sees_a_change():
     bad[1]["content"] = "w " * 301
     d = run.stored_rows({"rows": {"profile_agent": bad}}, rec)
     assert d["problem_count"] == 2
+
+
+@pytest.mark.parametrize("exit_code, said", [
+    (1, "absent"), (128, "not a git repository")])
+def test_a_tag_git_cannot_read_is_not_called_absent(
+        monkeypatch, tmp_path, exit_code, said):
+    """--require-tag: exit 1 is a tag that is not there; any other exit
+    is git failing, said as such (Subtask 23c)."""
+    import subprocess
+    from cerebrum.utils import aios_checkout
+    monkeypatch.setattr(run, "_harness_commit", lambda: "a" * 40)
+    monkeypatch.setattr(run, "_kernel_commit", lambda: "a" * 40)
+    monkeypatch.setattr(aios_checkout, "aios_root", lambda: tmp_path)
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k:
+                        subprocess.CompletedProcess(
+                            a[0], exit_code, "",
+                            "fatal: not a git repository"))
+    with pytest.raises(run.PreflightError, match=said):
+        run.check_commits("neurips-grid-prereg")

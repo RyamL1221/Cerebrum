@@ -148,10 +148,17 @@ def check_commits(require_tag: Optional[str]) -> Dict[str, str]:
             if repo is None:
                 from cerebrum.utils import aios_checkout
                 repo = aios_checkout.aios_root()
-            tagged = subprocess.run(
-                ["git", "-C", str(repo), "rev-parse",
-                 f"{require_tag}^{{commit}}"],
-                capture_output=True, text=True).stdout.strip()
+            done = subprocess.run(
+                ["git", "-C", str(repo), "rev-parse", "--verify", "-q",
+                 f"refs/tags/{require_tag}^{{commit}}"],
+                capture_output=True, text=True)
+            if done.returncode not in (0, 1):
+                # git failing is no answer about the tag (Subtask 23c).
+                raise PreflightError(
+                    f"{name}: git could not read the tag {require_tag} "
+                    f"(exit {done.returncode}): "
+                    f"{done.stderr.strip()[-300:]}")
+            tagged = done.stdout.strip() if done.returncode == 0 else ""
             if tagged != commit:
                 raise PreflightError(f"{name} is at {commit}, not at "
                                      f"{require_tag} ({tagged or 'absent'})")
